@@ -1,0 +1,4 @@
+#!/bin/sh
+# Kafka kafkatest VerifiableProducer for Grada; same arguments as the Java tool
+cd "$(dirname "$0")/.." || exit 1
+exec mix run --no-compile -e "Verifiable.CLI.main(:producer, System.argv())" -- "$@"

@@ -1,0 +1,142 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # Unit and fake broker tests (test/fake_broker_test.exs), from the oldest
+  # Elixir and OTP Grada supports to the versions in .tool-versions
+  test:
+    name: test (Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - elixir: "1.17.3"
+            otp: "26.2.5"
+          - elixir: "1.18.4"
+            otp: "27.3.4"
+          - elixir: "1.19.5"
+            otp: "28.3.1"
+          - elixir: "1.20.4"
+            otp: "29.0.1"
+            latest: true
+    env:
+      MIX_ENV: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          elixir-version: ${{ matrix.elixir }}
+          otp-version: ${{ matrix.otp }}
+          version-type: strict
+      - uses: actions/cache@v4
+        with:
+          path: |
+            deps
+            _build
+          key: test-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('mix.exs') }}
+      - run: mix deps.get
+      # the formatter's output can change between Elixir versions
+      - run: mix format --check-formatted
+        if: matrix.latest
+      - run: mix compile --warnings-as-errors
+      - run: mix test
+
+  # Typespecs and calls checked by Dialyzer; the PLTs are cached
+  dialyzer:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          version-file: .tool-versions
+          version-type: strict
+      - uses: actions/cache@v4
+        with:
+          path: |
+            deps
+            _build
+            priv/plts
+          key: dialyzer-${{ hashFiles('.tool-versions', 'mix.exs') }}
+      - run: mix deps.get
+      - run: mix dialyzer --format github
+
+  # The docs build without warnings (broken or hidden references); ex_doc
+  # is a dev dependency
+  docs:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          version-file: .tool-versions
+          version-type: strict
+      - uses: actions/cache@v4
+        with:
+          path: |
+            deps
+            _build
+          key: docs-${{ hashFiles('.tool-versions', 'mix.exs') }}
+      - run: mix deps.get
+      - run: mix docs --warnings-as-errors
+
+  # The tutorials' projects (examples/) compile without warnings and pass
+  # their tests against the examples' broker
+  examples:
+    runs-on: ubuntu-24.04
+    env:
+      MIX_ENV: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          version-file: .tool-versions
+          version-type: strict
+      - run: docker compose -f examples/docker-compose.yml up -d --wait
+      - name: hello_kafka
+        working-directory: examples/hello_kafka
+        run: mix deps.get && mix compile --warnings-as-errors && mix test
+      - name: order_processor
+        working-directory: examples/order_processor
+        run: mix deps.get && mix compile --warnings-as-errors && mix test
+
+  # Integration tests against one broker (test/integration/docker-compose.yml):
+  # plaintext, TLS and SASL listeners
+  integration:
+    name: integration (Kafka ${{ matrix.kafka }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        kafka: ["3.8.1", "4.1.1"]
+    env:
+      MIX_ENV: test
+      KAFKA_VERSION: ${{ matrix.kafka }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          version-file: .tool-versions
+          version-type: strict
+      - uses: actions/cache@v4
+        with:
+          path: |
+            deps
+            _build
+          key: test-${{ hashFiles('.tool-versions', 'mix.exs') }}
+      - run: mix deps.get
+      - run: mix compile
+      - run: test/integration/gen-certs.sh
+      - run: docker compose -f test/integration/docker-compose.yml up -d --wait
+      - run: mix test --only integration
+      - name: Broker log
+        if: failure()
+        run: docker compose -f test/integration/docker-compose.yml logs kafka | tail -200

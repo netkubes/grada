@@ -1,0 +1,12 @@
+{
+  "VerifiableProducer": {
+    "class": "kafkatest.services.verifiable_client.VerifiableClientApp",
+    "exec_cmd": "/opt/kafka-dev/grada-verifiable/bin/verifiable-producer",
+    "pids": "pgrep -f 'grada_verifiable[ ]producer'"
+  },
+  "VerifiableConsumer": {
+    "class": "kafkatest.services.verifiable_client.VerifiableClientApp",
+    "exec_cmd": "/opt/kafka-dev/grada-verifiable/bin/verifiable-consumer",
+    "pids": "pgrep -f 'grada_verifiable[ ]consumer'"
+  }
+}

@@ -1,0 +1,4 @@
+# Versions used for bench/results (pinned for reproducibility)
+confluent-kafka==2.16.0
+kafka-python==3.0.11
+lz4==4.4.4

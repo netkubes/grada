@@ -1,0 +1,23 @@
+# One ducktape test id per line, relative to tests/kafkatest/tests/
+# (path::Class.method@{parameters}); see README.md for why this subset.
+client/consumer_test.py::OffsetValidationTest.test_broker_rolling_bounce@{"metadata_quorum":"ISOLATED_KRAFT","use_new_coordinator":false}
+client/consumer_test.py::OffsetValidationTest.test_consumer_bounce@{"clean_shutdown":true,"bounce_mode":"all","metadata_quorum":"ISOLATED_KRAFT","use_new_coordinator":false}
+client/consumer_test.py::OffsetValidationTest.test_consumer_bounce@{"clean_shutdown":true,"bounce_mode":"rolling","metadata_quorum":"ISOLATED_KRAFT","use_new_coordinator":false}
+client/consumer_test.py::OffsetValidationTest.test_consumer_failure@{"clean_shutdown":true,"enable_autocommit":false,"metadata_quorum":"ISOLATED_KRAFT","use_new_coordinator":false}
+client/consumer_test.py::OffsetValidationTest.test_consumer_failure@{"clean_shutdown":true,"enable_autocommit":true,"metadata_quorum":"ISOLATED_KRAFT","use_new_coordinator":false}
+client/consumer_test.py::OffsetValidationTest.test_broker_failure@{"clean_shutdown":true,"enable_autocommit":false,"metadata_quorum":"ISOLATED_KRAFT","use_new_coordinator":false}
+client/consumer_test.py::OffsetValidationTest.test_broker_failure@{"clean_shutdown":false,"enable_autocommit":false,"metadata_quorum":"ISOLATED_KRAFT","use_new_coordinator":false}
+client/consumer_test.py::OffsetValidationTest.test_group_consumption@{"metadata_quorum":"ISOLATED_KRAFT","use_new_coordinator":false}
+client/consumer_test.py::AssignmentValidationTest.test_valid_assignment@{"assignment_strategy":"org.apache.kafka.clients.consumer.RoundRobinAssignor","metadata_quorum":"ISOLATED_KRAFT","use_new_coordinator":false}
+core/replication_test.py::ReplicationTest.test_replication_with_broker_failure@{"failure_mode":"clean_shutdown","broker_type":"leader","security_protocol":"PLAINTEXT","metadata_quorum":"ISOLATED_KRAFT"}
+core/replication_test.py::ReplicationTest.test_replication_with_broker_failure@{"failure_mode":"hard_shutdown","broker_type":"leader","security_protocol":"PLAINTEXT","metadata_quorum":"ISOLATED_KRAFT"}
+core/replication_test.py::ReplicationTest.test_replication_with_broker_failure@{"failure_mode":"clean_bounce","broker_type":"leader","security_protocol":"PLAINTEXT","metadata_quorum":"ISOLATED_KRAFT"}
+core/replication_test.py::ReplicationTest.test_replication_with_broker_failure@{"failure_mode":"hard_bounce","broker_type":"leader","security_protocol":"PLAINTEXT","metadata_quorum":"ISOLATED_KRAFT"}
+client/consumer_test.py::AssignmentValidationTest.test_valid_assignment@{"assignment_strategy":"org.apache.kafka.clients.consumer.RangeAssignor","metadata_quorum":"ISOLATED_KRAFT","use_new_coordinator":false}
+client/consumer_test.py::AssignmentValidationTest.test_valid_assignment@{"assignment_strategy":"org.apache.kafka.clients.consumer.CooperativeStickyAssignor","metadata_quorum":"ISOLATED_KRAFT","use_new_coordinator":false}
+client/consumer_test.py::OffsetValidationTest.test_static_consumer_bounce_with_eager_assignment@{"clean_shutdown":true,"static_membership":true,"bounce_mode":"all","num_bounces":5,"metadata_quorum":"ISOLATED_KRAFT","use_new_coordinator":false}
+client/consumer_test.py::OffsetValidationTest.test_static_consumer_bounce_with_eager_assignment@{"clean_shutdown":true,"static_membership":true,"bounce_mode":"rolling","num_bounces":5,"metadata_quorum":"ISOLATED_KRAFT","use_new_coordinator":false}
+client/consumer_test.py::OffsetValidationTest.test_static_consumer_bounce_with_eager_assignment@{"clean_shutdown":true,"static_membership":false,"bounce_mode":"all","num_bounces":5,"metadata_quorum":"ISOLATED_KRAFT","use_new_coordinator":false}
+client/consumer_test.py::OffsetValidationTest.test_static_consumer_bounce_with_eager_assignment@{"clean_shutdown":true,"static_membership":false,"bounce_mode":"rolling","num_bounces":5,"metadata_quorum":"ISOLATED_KRAFT","use_new_coordinator":false}
+client/consumer_test.py::OffsetValidationTest.test_static_consumer_persisted_after_rejoin@{"bounce_mode":"all","metadata_quorum":"ISOLATED_KRAFT","use_new_coordinator":false}
+client/consumer_test.py::OffsetValidationTest.test_static_consumer_persisted_after_rejoin@{"bounce_mode":"rolling","metadata_quorum":"ISOLATED_KRAFT","use_new_coordinator":false}

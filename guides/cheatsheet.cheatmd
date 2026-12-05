@@ -1,0 +1,273 @@
+# Cheatsheet
+
+## Client
+{: .col-2}
+
+### Define it
+
+```elixir
+defmodule MyClient do
+  use Grada
+
+  @impl true
+  def handle_record(%Grada.ConsumerRecord{} = record) do
+    MyApp.process(record.value)
+    :ok
+  end
+end
+```
+
+### Start it
+
+```elixir
+children = [
+  {MyClient,
+   bootstrap_servers: ["localhost:9092"],
+   group_id: "my-app"}
+]
+```
+
+### Config from the environment
+
+```elixir
+# the client module
+use Grada, otp_app: :my_app
+
+# config/runtime.exs
+config :my_app, MyClient,
+  bootstrap_servers: ["kafka:9092"],
+  security_protocol: :sasl_ssl,
+  sasl_mechanism: "SCRAM-SHA-512",
+  sasl_username: System.fetch_env!("KAFKA_USER"),
+  sasl_password: System.fetch_env!("KAFKA_PASSWORD")
+```
+
+### Status
+
+```elixir
+MyClient.status()
+MyClient.describe_cluster()
+```
+
+## Producing
+{: .col-2}
+
+### Fire and forget
+
+```elixir
+:ok = MyClient.send("events", "payload", key: "user-1")
+```
+
+### Wait for the ack
+
+```elixir
+{:ok, %Grada.RecordMetadata{partition: p, offset: o}} =
+  MyClient.send_sync("events", "payload", key: "user-1")
+```
+
+### Callback per record
+
+```elixir
+:ok = MyClient.send("events", "v", key: "k", callback: {self(), :sent})
+
+receive do
+  {:sent, {:ok, metadata}} -> metadata
+  {:sent, {:error, reason}} -> reason
+end
+```
+
+### Options
+
+```elixir
+MyClient.send_sync("events", "v",
+  key: "k",
+  partition: 2,
+  timestamp: System.os_time(:millisecond),
+  headers: [{"trace-id", "abc"}]
+)
+```
+
+### Batching and compression
+
+```elixir
+{MyClient,
+ linger_ms: 20,
+ batch_size: 131_072,
+ compression_type: :lz4}
+```
+
+### Drain before stopping
+
+```elixir
+Grada.Producer.stop_all(MyClient)
+```
+
+## Consuming
+{: .col-2}
+
+### A consumer group
+
+```elixir
+{:ok, member} =
+  MyClient.subscribe(["orders"],
+    group_id: "billing",
+    auto_offset_reset: :earliest
+  )
+
+:ok = MyClient.unsubscribe(member)
+```
+
+### Commit after each fetch
+
+Members also auto-commit every `auto_commit_interval_ms` (5 s) and when
+they stop; `enable_auto_commit: false` in `subscribe` turns that off.
+
+```elixir
+@impl true
+def after_poll(_topic, _partition, _next_offset),
+  do: :commit
+```
+
+### A batch at a time
+
+```elixir
+@impl true
+def handle_records(_topic, _partition, records) do
+  MyApp.Repo.insert_all(Order, Enum.map(records, &to_row/1))
+  :ok
+end
+```
+
+### Partitions without a group
+
+```elixir
+{MyClient,
+ assign: [
+   [topic: "events", start_at: :earliest],
+   [topic: "audit", partitions: [0, 1], start_at: :committed]
+ ]}
+```
+
+### Rebalance notices
+
+```elixir
+MyClient.subscribe(["orders"],
+  group_id: "billing",
+  rebalance_listener: self()
+)
+
+# {:grada_rebalance, member, :partitions_assigned, [{"orders", 0}]}
+```
+
+### Seek and pause
+
+```elixir
+MyClient.seek("orders", 0, 1_000)
+MyClient.pause("orders", 0, true)
+MyClient.pause(:consumers)
+```
+
+### Read once
+
+```elixir
+{:ok, [{offset, key, value, meta} | _]} =
+  MyClient.fetch("events", 0, 0)
+```
+
+## Offsets
+{: .col-2}
+
+### Per partition
+
+```elixir
+MyClient.beginning_offsets("events")
+MyClient.end_offsets("events")
+# {:ok, %{0 => 120, 1 => 98}}
+```
+
+### By time
+
+```elixir
+hour_ago = System.os_time(:millisecond) - 3_600_000
+MyClient.offsets_for_times("events", hour_ago)
+```
+
+### A group's
+
+```elixir
+MyClient.committed("events", "billing")
+Grada.Admin.list_consumer_group_lag(MyClient, "billing")
+```
+
+### Reset a group
+
+```elixir
+Grada.Admin.alter_consumer_group_offsets(MyClient, "billing",
+  %{{"events", 0} => 0, {"events", 1} => 0})
+```
+
+## Admin
+{: .col-2}
+
+### Topics
+
+```elixir
+MyClient.create_topic("events",
+  num_partitions: 6,
+  replication_factor: 3
+)
+
+MyClient.partitions_for("events")
+Grada.Admin.create_partitions(MyClient, "events", 12)
+MyClient.delete_topic("events")
+```
+
+### Configs
+
+```elixir
+Grada.Admin.describe_configs(MyClient, {:topic, "events"}, ["retention.ms"])
+
+Grada.Admin.incremental_alter_configs(MyClient, {:topic, "events"},
+  [{"retention.ms", :set, "86400000"}])
+```
+
+### Groups
+
+```elixir
+Grada.Admin.list_consumer_groups(MyClient)
+Grada.Admin.describe_consumer_groups(MyClient, ["billing"])
+Grada.Admin.delete_consumer_groups(MyClient, ["old-group"])
+```
+
+### ACLs
+
+```elixir
+Grada.Admin.create_acls(MyClient, [
+  %{resource_type: :topic, name: "events", principal: "User:alice",
+    operation: :read, permission_type: :allow}
+])
+```
+
+## Monitoring
+{: .col-2}
+
+### Prometheus
+
+```elixir
+children = [
+  {MyClient, bootstrap_servers: ["kafka:9092"]},
+  {:telemetry_poller,
+   measurements: [{Grada.Telemetry, :measure, [MyClient]}],
+   period: 10_000},
+  {TelemetryMetricsPrometheus, metrics: Grada.Telemetry.metrics()}
+]
+```
+
+### A handler
+
+```elixir
+:telemetry.attach("dropped", [:grada, :producer, :batch],
+  &MyApp.Alerts.handle/4, nil)
+
+# def handle(_, %{records: n}, %{result: {:error, e}}, _)
+```

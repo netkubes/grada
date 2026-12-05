@@ -1,0 +1,10 @@
+#!/bin/sh
+# kafkatest VerifiableProducer for Grada, from a release (no Erlang
+# install needed). Same arguments as the Java tool. kafkatest finds the
+# process with: pgrep -f 'grada_verifiable[ ]producer'
+DIR=$(cd "$(dirname "$0")/.." && pwd)
+VERIFIABLE_ARGV=$(printf '%s\001' "$@")
+export VERIFIABLE_ARGV
+ELIXIR_ERL_OPTIONS="-grada_verifiable producer"
+export ELIXIR_ERL_OPTIONS
+exec "$DIR/bin/verifiable" eval 'Verifiable.CLI.main(:producer, Verifiable.CLI.release_argv())'

@@ -1,0 +1,1 @@
+{"acked": 30000, "send_errors": 0, "max_ack_gap_ms": 8744, "consumed_unique": 30000, "duplicates": 0, "lost": 0, "lost_sample": [], "value_mismatch": 0, "rebalances": {"partitions_revoked": 2, "partitions_assigned": 2}}

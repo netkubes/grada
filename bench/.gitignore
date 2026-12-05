@@ -1,0 +1,6 @@
+python/.venv/
+c/bench
+c/librdkafka-src/
+c/rdkafka_performance
+fair-*.log
+FAIR_DONE

@@ -1,0 +1,178 @@
+# Exploring a Kafka Cluster
+
+```elixir
+# Grada from this checkout when the notebook is opened from it, else from Hex
+grada =
+  if File.exists?(Path.join(__DIR__, "../mix.exs")),
+    do: {:grada, path: Path.join(__DIR__, "..")},
+    else: {:grada, "~> 0.2"}
+
+Mix.install([grada, {:kino, "~> 0.14"}])
+```
+
+## Connect
+
+This notebook looks around a Kafka cluster with Grada: its brokers and
+topics, the records of a partition, consumer groups and their lag, configs,
+and what the client itself is doing. It creates one topic,
+`explorer-demo`, and deletes it at the end.
+
+Without a cluster at hand, start one with the
+[Compose file](https://github.com/netkubes/grada/blob/main/examples/docker-compose.yml)
+of the Grada repository:
+
+```
+curl -O https://raw.githubusercontent.com/netkubes/grada/main/examples/docker-compose.yml
+docker compose up -d --wait
+```
+
+A client is a module that calls `use Grada`:
+
+```elixir
+defmodule Explorer do
+  use Grada
+end
+
+bootstrap = System.get_env("KAFKA_BOOTSTRAP", "localhost:9092")
+Kino.start_child!({Explorer, bootstrap_servers: [bootstrap]})
+```
+
+`Kino.start_child!/1` starts it under the notebook's supervisor, as an
+application would under its own.
+
+## Brokers and topics
+
+```elixir
+{:ok, brokers} = Explorer.describe_cluster()
+
+brokers
+|> Enum.map(fn {id, broker} -> %{id: id, host: broker.host, port: broker.port} end)
+|> Kino.DataTable.new(name: "Brokers")
+```
+
+```elixir
+{:ok, topics} = Explorer.list_topics()
+
+topics
+|> Enum.reject(fn {name, _} -> String.starts_with?(name, "__") end)
+|> Enum.map(fn {name, %{partitions: partitions}} ->
+  replicas = partitions |> Map.values() |> Enum.map(&length(&1.replicas)) |> Enum.max(fn -> 0 end)
+  %{topic: name, partitions: map_size(partitions), replication: replicas}
+end)
+|> Kino.DataTable.new(name: "Topics")
+```
+
+## Records
+
+Create a topic and send it some records. The key chooses the partition:
+
+```elixir
+topic = "explorer-demo"
+Explorer.create_topic(topic, num_partitions: 3)
+
+for i <- 1..30 do
+  {:ok, _metadata} = Explorer.send_sync(topic, "event #{i}", key: "user-#{rem(i, 5)}")
+end
+
+{:ok, firsts} = Explorer.beginning_offsets(topic)
+{:ok, ends} = Explorer.end_offsets(topic)
+
+for {partition, first} <- Enum.sort(firsts) do
+  %{partition: partition, first: first, end: ends[partition], records: ends[partition] - first}
+end
+|> Kino.DataTable.new(name: "Offsets")
+```
+
+`fetch/5` reads a partition from an offset, once; here the partition with
+most records:
+
+```elixir
+{partition, _} = Enum.max_by(ends, fn {_partition, offset} -> offset end)
+{:ok, records} = Explorer.fetch(topic, partition, firsts[partition])
+
+records
+|> Enum.map(fn {offset, key, value, %{timestamp: ts}} ->
+  %{offset: offset, key: key, value: value, timestamp: DateTime.from_unix!(ts, :millisecond)}
+end)
+|> Kino.DataTable.new(name: "#{topic}:#{partition}")
+```
+
+## Consumer groups
+
+Commit offsets for a group, as a consumer would (halfway through each
+partition), and see how far behind it is:
+
+```elixir
+group = "explorer-group"
+offsets = Map.new(ends, fn {partition, offset} -> {{topic, partition}, div(offset, 2)} end)
+:ok = Grada.Admin.alter_consumer_group_offsets(Explorer, group, offsets)
+
+{:ok, lag} = Grada.Admin.list_consumer_group_lag(Explorer, group)
+
+lag
+|> Enum.map(fn {{topic, partition}, l} -> Map.merge(%{topic: topic, partition: partition}, l) end)
+|> Kino.DataTable.new(name: "Lag of #{group}")
+```
+
+```elixir
+{:ok, groups} = Grada.Admin.list_consumer_groups(Explorer)
+Kino.DataTable.new(groups, name: "Consumer groups")
+```
+
+## Configs
+
+A topic's configs, and where each value comes from:
+
+```elixir
+{:ok, configs} = Grada.Admin.describe_configs(Explorer, {:topic, topic})
+
+configs
+|> Enum.map(fn {name, entry} -> Map.put(entry, :name, name) end)
+|> Enum.sort_by(& &1.name)
+|> Kino.DataTable.new(name: "#{topic} configs", keys: [:name, :value, :source, :read_only])
+```
+
+Change one, and read it back:
+
+```elixir
+:ok = Grada.Admin.incremental_alter_configs(Explorer, {:topic, topic}, [{"retention.ms", :set, "3600000"}])
+Grada.Admin.describe_configs(Explorer, {:topic, topic}, ["retention.ms"])
+```
+
+## The client
+
+What the client itself is doing: connections, producers, consumers and
+group members, without asking the brokers:
+
+```elixir
+Explorer.status()
+```
+
+And its telemetry events, here every producer batch:
+
+```elixir
+frame = Kino.Frame.new() |> Kino.render()
+
+:telemetry.attach(
+  "explorer-batches",
+  [:grada, :producer, :batch],
+  fn _event, measurements, metadata, frame ->
+    Kino.Frame.append(frame, "#{metadata.topic}:#{metadata.partition} #{measurements.records} records, #{measurements.bytes} bytes")
+  end,
+  frame
+)
+
+for i <- 1..100, do: :ok = Explorer.send(topic, "more #{i}", key: "user-#{rem(i, 3)}")
+:ok
+```
+
+## Clean up
+
+```elixir
+:telemetry.detach("explorer-batches")
+Grada.Admin.delete_consumer_groups(Explorer, [group])
+Explorer.delete_topic(topic)
+```
+
+The [Administration](https://hexdocs.pm/grada/administration.html) and
+[Monitoring](https://hexdocs.pm/grada/monitoring.html) guides go further.

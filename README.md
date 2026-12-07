@@ -132,7 +132,7 @@ What comes next is in the
 
 ## Status
 
-Version `0.2.1`, the first public release. A similar Erlang codebase has
+Version `0.2.2`; 0.2.1 was the first public release. A similar Erlang codebase has
 been in production for years; Grada itself is younger. Its tests range from
 unit and property tests and byte-for-byte checks against the Java client for
 every protocol version, to integration tests on Kafka 3.8.1 and 4.1.1, fault

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.2
 
 - A client asks the brokers' API versions before it is ready, as Java does
   before a connection's first request. They came asynchronously, and a

@@ -191,9 +191,7 @@ defmodule Grada.Service do
 
     case try_initial_metadata(service_id, seed) do
       {:ok, brokers, topics} ->
-        # Unlinked: an API-versions failure must not kill Service.
-        spawn(fn -> do_get_api_versions(service_id) end)
-
+        init_api_versions(service_id, brokers)
         state = %Service{state | brokers: brokers, topics: topics, ready: true}
         send(self(), :update_metadata)
         {:ok, state}
@@ -301,7 +299,7 @@ defmodule Grada.Service do
     case try_initial_metadata(service_id, seed) do
       {:ok, brokers, topics} ->
         Logger.info("Grada (#{inspect(service_id)}): initial metadata ok after retry")
-        spawn(fn -> do_get_api_versions(service_id) end)
+        init_api_versions(service_id, brokers)
         state = %Service{state | brokers: brokers, topics: topics, ready: true}
         send(self(), :update_metadata)
         {:noreply, state}
@@ -465,9 +463,30 @@ defmodule Grada.Service do
     end
   end
 
-  defp do_get_api_versions(service_id) do
-    conn = %{service_id: service_id, group: :shared}
+  # Before the service is ready, as Java asks a connection's ApiVersions
+  # before its first request: until then requests go at their oldest version
+  # (a JoinGroup without group_instance_id joined as a dynamic member). The
+  # broker is given, as Grada.Connection would ask this process for one; a
+  # failure leaves the oldest versions and must not stop the service
+  defp init_api_versions(service_id, brokers) do
+    [%{host: host, port: port} | _] = Map.values(brokers)
 
+    do_get_api_versions(service_id, %{
+      service_id: service_id,
+      host: host,
+      port: port,
+      group: :shared
+    })
+  catch
+    kind, reason ->
+      Logger.error(
+        "Grada (#{inspect(service_id)}): Could not get API versions!: #{inspect({kind, reason})}"
+      )
+
+      save_api_versions(service_id, %{})
+  end
+
+  defp do_get_api_versions(service_id, conn) do
     case Grada.Connection.send_request(conn, req_api_versions()) do
       {:ok, versions} ->
         config = Grada.Config.get_config(service_id)

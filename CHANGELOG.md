@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- A client asks the brokers' API versions before it is ready, as Java does
+  before a connection's first request. They came asynchronously, and a
+  request sent meanwhile went at its oldest version: a consumer subscribing
+  right after the client started could join without its `group_instance_id`,
+  as a dynamic member.
+
 ## 0.2.1
 
 The first public release.

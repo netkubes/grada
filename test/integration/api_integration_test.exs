@@ -322,8 +322,9 @@ defmodule Grada.ApiIntegrationTest do
       assert_receive {:grada_rebalance, ^a, :partitions_assigned, [_, _]}, 30_000
       {:ok, b} = Client2.subscribe([topic], group_id: group)
       assert_receive {:grada_rebalance, ^a, :partitions_assigned, [_]}, 30_000
-      %{} = workers = Grada.Group.Consumer.get_workers(b)
-      assert map_size(workers) == 1
+      # b starts its worker on its own assignment, which may come after a's
+      wait(fn -> map_size(Grada.Group.Consumer.get_workers(b)) == 1 end)
+      workers = Grada.Group.Consumer.get_workers(b)
 
       Process.unlink(b)
       Process.exit(b, :kill)
@@ -432,6 +433,8 @@ defmodule Grada.ApiIntegrationTest do
 
       {:ok, a} = Client.subscribe([topic], opts)
       assert_receive {:grada_rebalance, ^a, :partitions_assigned, tps}, 30_000
+      # a static member (the broker names it after its group_instance_id)
+      assert "static-1-" <> _ = :sys.get_state(a).member_id
 
       {:ok, b} = Client2.subscribe([topic], opts)
       assert_receive {:grada_rebalance, ^b, :partitions_assigned, ^tps}, 30_000

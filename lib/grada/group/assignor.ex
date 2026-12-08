@@ -40,7 +40,12 @@ defmodule Grada.Group.Assignor do
   Returns `%{member_id => [{topic, [partition]}]}`, with every member
   present.
   """
-  @spec assign(String.t(), [{String.t(), [String.t()]}], %{String.t() => non_neg_integer}) ::
+  @typedoc "A member subscription: `{member_id, topics}` or `{member_id, topics, owned, generation}`."
+  @type subscription ::
+          {String.t(), [String.t()]}
+          | {String.t(), [String.t()], [{String.t(), [non_neg_integer]}], integer}
+
+  @spec assign(String.t(), [subscription], %{String.t() => non_neg_integer}) ::
           %{String.t() => [{String.t(), [non_neg_integer]}]}
   def assign("cooperative-sticky", subscriptions, partitions),
     do: cooperative_sticky(subscriptions, partitions)

@@ -32,6 +32,9 @@ defmodule Grada.Sender do
   alias __MODULE__
 
   @produce api_key(:PRODUCE)
+  @drain_batches 256
+  @request_framing 128
+  @partition_framing 64
 
   defstruct [
     :service_id,
@@ -134,7 +137,10 @@ defmodule Grada.Sender do
   @impl true
   def handle_cast({:batch, producer, ref, tp, batch}, state),
     do:
-      {:noreply, send_ready(batches(:queue.in({producer, ref, tp, batch}, state.pending), state))}
+      {:noreply,
+       send_ready(
+         batches(:queue.in({producer, ref, tp, batch}, state.pending), state, @drain_batches)
+       )}
 
   def handle_cast({:cancel, producer, tp}, state) do
     pending =
@@ -188,10 +194,18 @@ defmodule Grada.Sender do
   ## Sending
   ## ===================================================================
 
-  defp batches(pending, state) do
+  defp batches(pending, state, 0), do: %{state | pending: pending}
+
+  defp batches(pending, state, n) do
     receive do
       {:"$gen_cast", {:batch, producer, ref, tp, batch}} ->
-        batches(:queue.in({producer, ref, tp, batch}, pending), state)
+        batches(:queue.in({producer, ref, tp, batch}, pending), state, n - 1)
+
+      {:"$gen_cast", {:cancel, producer, tp}} ->
+        pending =
+          :queue.filter(fn {p, _ref, t, _batch} -> p != producer or t != tp end, pending)
+
+        batches(pending, state, n - 1)
     after
       0 -> %{state | pending: pending}
     end
@@ -267,10 +281,11 @@ defmodule Grada.Sender do
   # max_request_size bytes (the first one always goes): {taken, left}, both
   # in order. A partition whose oldest batch does not fit waits for the next
   # request with all its batches, so they keep their order.
-  defp take(pending, max_size), do: take(pending, max_size, %{}, [], [])
+  defp take(pending, max_size),
+    do: take(pending, max(max_size - @request_framing, 0), %{}, [], [])
 
   defp take([{_, _, tp, batch} = entry | rest], room, seen, taken, left) do
-    size = byte_size(batch)
+    size = byte_size(batch) + @partition_framing
 
     cond do
       is_map_key(seen, tp) ->

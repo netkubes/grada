@@ -26,7 +26,14 @@ defmodule Grada.Application do
     # Prefer Code.ensure_loaded? over Application.started_applications — the NIF
     # app may not appear as "started" even when the module is available.
     has_crc32cer =
-      Code.ensure_loaded?(:crc32cer) and function_exported?(:crc32cer, :nif, 1)
+      Code.ensure_loaded?(:crc32cer) and function_exported?(:crc32cer, :nif, 1) and
+        try do
+          is_integer(:crc32cer.nif(<<>>))
+        rescue
+          _ -> false
+        catch
+          _, _ -> false
+        end
 
     :persistent_term.put({__MODULE__, :has_crc32cer}, has_crc32cer)
     :ok = Grada.Compression.detect()

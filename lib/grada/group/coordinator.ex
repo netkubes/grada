@@ -67,18 +67,21 @@ defmodule Grada.Group.Coordinator do
     # the strategy the coordinator chose for this generation, and whether
     # the leader keeps the current assignment (a static leader that rejoined)
     protocol: nil,
-    # the partitions assigned to this member, [{topic, [partition]}]
+    # the partitions assigned to this member, [{topic, [partition]}], and the
+    # generation of the last completed SyncGroup (KIP-429, -1 before any)
     owned: [],
+    owned_generation: -1,
     skip_assignment: false,
     member_id: "",
     leader_id: nil,
-    generation_id: 0,
+    generation_id: -1,
     in_group: false,
     members_meta: %{},
     # the leader's last assignment: {topics, %{topic => partition count}},
     # checked against the metadata (a topic that gained partitions or appeared)
     watched: nil,
-    hb_timer: nil
+    hb_timer: nil,
+    stabilize_timer: nil
   ]
 
   @typedoc false
@@ -110,7 +113,7 @@ defmodule Grada.Group.Coordinator do
   """
   @spec stop(GenServer.server()) :: :ok
   def stop(coordinator) do
-    GenServer.stop(coordinator, :normal)
+    GenServer.stop(coordinator, :normal, 45_000)
   end
 
   @doc "Joins the group again (a rebalance), for `reason`."
@@ -209,8 +212,8 @@ defmodule Grada.Group.Coordinator do
         delay =
           if attempt == 0, do: 0, else: min(state.rejoin_delay_ms * attempt, @max_rejoin_delay_ms)
 
-        Process.send_after(self(), {:stabilize, attempt + 1, error}, delay)
-        {:noreply, state}
+        timer = Process.send_after(self(), {:stabilize, attempt + 1, error}, delay)
+        {:noreply, %{state | stabilize_timer: timer}}
     end
   end
 
@@ -323,21 +326,33 @@ defmodule Grada.Group.Coordinator do
   defp do_stabilize(state) do
     case join_group(state) do
       {:ok, state} ->
-        case sync_group(state) do
-          {:ok, state} -> {:ok, %{state | in_group: true}}
-          {:error, error} -> {:error, error, state}
+        # If the member died while JoinGroup was in flight, skip SyncGroup
+        if Process.alive?(state.member_pid) do
+          case sync_group(state) do
+            {:ok, state} -> {:ok, %{state | in_group: true}}
+            {:error, error} -> {:error, error, state}
+          end
+        else
+          {:error, :member_down, state}
         end
 
-      {:error, error} ->
+      {:error, error, state} ->
         {:error, error, state}
     end
   end
 
   defp join_group(state) do
-    # owned partitions for cooperative rebalancing (v2), as Java
+    # owned partitions for cooperative rebalancing (v2), as Java: report the
+    # generation of the last completed SyncGroup, not an uncompleted JoinGroup
     subscription =
       if "cooperative-sticky" in state.strategies,
-        do: Protocol.encode_subscription(state.topics, <<>>, state.owned, state.generation_id),
+        do:
+          Protocol.encode_subscription(
+            state.topics,
+            <<>>,
+            state.owned,
+            state.owned_generation
+          ),
         else: Protocol.encode_subscription(state.topics)
 
     req =
@@ -360,7 +375,7 @@ defmodule Grada.Group.Coordinator do
         join_group(%{state | member_id: member_id})
 
       {:ok, %{error: error}} when not is_nil(error) ->
-        {:error, error}
+        {:error, error, state}
 
       {:ok, %{generation: gen, leader: leader, id: member_id, members_metadata: members_meta} = r} ->
         Logger.info(
@@ -382,15 +397,22 @@ defmodule Grada.Group.Coordinator do
         {:ok, state}
 
       {:error, error} ->
-        {:error, error}
+        {:error, error, state}
     end
   end
 
   defp sync_group(state) do
     {assignments, watched} =
-      if state.leader_id == state.member_id and not state.skip_assignment,
-        do: build_leader_assignments(state),
-        else: {[], nil}
+      cond do
+        state.leader_id == state.member_id and not state.skip_assignment ->
+          build_leader_assignments(state)
+
+        state.leader_id == state.member_id and state.skip_assignment ->
+          {[], state.watched || {state.topics, partition_counts(state.service_id, state.topics)}}
+
+        true ->
+          {[], nil}
+      end
 
     state = %{state | watched: watched}
 
@@ -440,7 +462,7 @@ defmodule Grada.Group.Coordinator do
     if state.protocol == "cooperative-sticky" and given_up != [],
       do: send(self(), {:stabilize, 0, :partitions_given_up})
 
-    %{state | owned: owned}
+    %{state | owned: owned, owned_generation: state.generation_id}
   end
 
   defp build_leader_assignments(state) do
@@ -545,7 +567,12 @@ defmodule Grada.Group.Coordinator do
   defp rebalance_request_timeout(state), do: state.rebalance_timeout_ms + 5_000
 
   # Errors that end this member's generation: its partitions are lost
-  @lost_errors [:unknown_member_id, :illegal_generation, :fenced_instance_id]
+  @lost_errors [
+    :unknown_member_id,
+    :illegal_generation,
+    :fenced_instance_id,
+    :max_poll_interval_exceeded
+  ]
 
   # Eager rebalance: every partition is given up before joining. Cooperative
   # (KIP-429): the member keeps consuming them, unless it lost its membership.
@@ -562,7 +589,7 @@ defmodule Grada.Group.Coordinator do
       _, _ -> :ok
     end
 
-    %{state | owned: []}
+    %{state | owned: [], owned_generation: -1}
   end
 
   ## ===================================================================
@@ -606,6 +633,11 @@ defmodule Grada.Group.Coordinator do
 
   # As Java: only an unknown member id is dropped; a moved or unavailable
   # coordinator still knows this member (the group state is in Kafka)
+  defp maybe_reset_member_id(state, :max_poll_interval_exceeded) do
+    _ = leave_group(state)
+    %{state | member_id: ""}
+  end
+
   defp maybe_reset_member_id(state, :unknown_member_id) do
     Grada.Groups.invalidate_coordinator(state.service_id, state.group_id)
     %{state | member_id: ""}
@@ -646,6 +678,7 @@ defmodule Grada.Group.Coordinator do
 
   defp cancel_timers(state) do
     if state.hb_timer, do: Process.cancel_timer(state.hb_timer)
-    %{state | hb_timer: nil}
+    if state.stabilize_timer, do: Process.cancel_timer(state.stabilize_timer)
+    %{state | hb_timer: nil, stabilize_timer: nil}
   end
 end

@@ -31,15 +31,15 @@ defmodule Grada.Config do
   the service (`Grada.stop/1`, then start it again).
   """
   def put_config(service_id, config) do
-    app_config = Application.get_all_env(:grada) |> Grada.Util.to_map()
+    app_config = Application.get_all_env(:grada) |> source_to_map()
 
     otp_config =
       case apply(service_id, :__grada__, [:use_opts])[:otp_app] do
         nil -> %{}
-        otp_app -> Application.get_env(otp_app, service_id, []) |> Grada.Util.to_map()
+        otp_app -> Application.get_env(otp_app, service_id, []) |> source_to_map()
       end
 
-    srv_config = Grada.Util.to_map(config)
+    srv_config = source_to_map(config)
 
     config =
       app_config
@@ -58,6 +58,30 @@ defmodule Grada.Config do
     _ = producers(service_id)
     _ = consumers(service_id)
     :ok
+  end
+
+  # Keep :socket_opts untouched as an Erlang socket option list so nested
+  # keyword lists / tuples (e.g. customize_hostname_check, signature_algs,
+  # :inet6, {:raw, ...}) are never turned into maps by Util.to_map/1.
+  defp source_to_map(config) do
+    {socket_opts, rest} = pop_socket_opts(config)
+    map = Grada.Util.to_map(rest)
+    if socket_opts == :none, do: map, else: Map.put(map, :socket_opts, socket_opts)
+  end
+
+  defp pop_socket_opts(config) when is_map(config) do
+    cond do
+      Map.has_key?(config, :socket_opts) -> Map.pop(config, :socket_opts)
+      Map.has_key?(config, "socket_opts") -> Map.pop(config, "socket_opts")
+      true -> {:none, config}
+    end
+  end
+
+  defp pop_socket_opts(config) when is_list(config) do
+    case Keyword.pop(config, :socket_opts, :none) do
+      {:none, rest} -> {:none, rest}
+      {val, rest} -> {val, rest}
+    end
   end
 
   # The levels each codec accepts (nil: the codec's default)

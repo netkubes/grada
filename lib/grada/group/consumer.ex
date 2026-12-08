@@ -3,7 +3,7 @@
 
 defmodule Grada.Group.Consumer do
   @moduledoc """
-  High-level consumer-group consumer (brod `group_consumer_v2` style).
+  High-level consumer-group consumer (`brod_group_subscriber_v2` style).
 
   Starts a `Grada.Group.Coordinator` and, for each assigned topic-partition,
   a `Grada.Consumer` worker that uses `start_at: :committed` against the group
@@ -58,6 +58,7 @@ defmodule Grada.Group.Consumer do
     :rebalance_listener,
     :group_instance_id,
     :max_poll_interval_ms,
+    :rebalance_timeout_ms,
     # nil without enable_auto_commit
     :auto_commit_interval_ms,
     # the partitions of this generation, with or without a worker
@@ -152,6 +153,8 @@ defmodule Grada.Group.Consumer do
         rebalance_listener: Keyword.get(opts, :rebalance_listener),
         group_instance_id: Keyword.get(opts, :group_instance_id),
         max_poll_interval_ms: Keyword.get(opts, :max_poll_interval_ms, @max_poll_interval_ms),
+        rebalance_timeout_ms:
+          Keyword.get(opts, :rebalance_timeout_ms, Keyword.get(opts, :session_timeout_ms, 10_000)),
         auto_commit_interval_ms:
           if(Keyword.get(opts, :enable_auto_commit, true),
             do: Keyword.get(opts, :auto_commit_interval_ms, @auto_commit_interval_ms)
@@ -221,7 +224,7 @@ defmodule Grada.Group.Consumer do
     # those given up commit with the new generation as they stop (auto-commit)
     for {_tp, pid} <- gone, do: Grada.Consumer.set_generation(pid, generation_id, member_id)
 
-    stop_workers(gone)
+    stop_workers(gone, stop_timeout(state))
     if map_size(gone) > 0, do: notify(state, :partitions_revoked, Map.keys(gone))
 
     for {_tp, pid} <- kept,
@@ -265,7 +268,7 @@ defmodule Grada.Group.Consumer do
     Logger.info("Grada.Group.Consumer #{inspect(state.group_id)} assignments revoked")
     # No call back into the coordinator here: it is blocked waiting for this
     # reply. Workers commit their own offsets (:commit) before they stop.
-    revoked = Map.keys(state.workers)
+    revoked = MapSet.to_list(state.assigned)
     state = stop_all_workers(state)
     # as Java, nothing to report before the first generation
     if state.generation_id != nil, do: notify(state, :partitions_revoked, revoked)
@@ -279,13 +282,15 @@ defmodule Grada.Group.Consumer do
   def handle_info({:DOWN, _ref, :process, pid, reason}, state) do
     {down, workers} = Map.split_with(state.workers, fn {_tp, w} -> w == pid end)
 
-    for {tp, _} <- down do
-      Logger.warning(
-        "Grada.Group.Consumer worker #{inspect(tp)} (#{inspect(pid)}) down: #{inspect(reason)}; " <>
-          "starting it again"
-      )
+    if not Grada.Config.paused?(state.service_id, :consumers) do
+      for {tp, _} <- down do
+        Logger.warning(
+          "Grada.Group.Consumer worker #{inspect(tp)} (#{inspect(pid)}) down: #{inspect(reason)}; " <>
+            "starting it again"
+        )
 
-      restart_later(tp, state.generation_id, 0)
+        restart_later(tp, state.generation_id, 0)
+      end
     end
 
     {:noreply, %{state | workers: workers, progress: Map.drop(state.progress, Map.keys(down))}}
@@ -293,8 +298,10 @@ defmodule Grada.Group.Consumer do
 
   def handle_info({:restart_worker, {topic, partition} = tp, generation_id, attempt}, state) do
     if generation_id == state.generation_id and MapSet.member?(state.assigned, tp) and
-         not Map.has_key?(state.workers, tp) do
+         not Map.has_key?(state.workers, tp) and
+         not Grada.Config.paused?(state.service_id, :consumers) do
       ref = :atomics.new(1, signed: true)
+      :atomics.put(ref, 1, System.monotonic_time(:millisecond))
 
       case start_worker(state, generation_id, state.member_id, topic, partition, ref) do
         {:ok, pid} ->
@@ -337,7 +344,7 @@ defmodule Grada.Group.Consumer do
             "in max_poll_interval_ms (#{state.max_poll_interval_ms}); joining the group again"
         )
 
-        stop_workers(Map.take(state.workers, stuck))
+        stop_workers(Map.take(state.workers, stuck), stop_timeout(state))
         notify(state, :partitions_revoked, stuck)
         Grada.Group.Coordinator.rejoin(state.coordinator, :max_poll_interval_exceeded)
 
@@ -427,24 +434,28 @@ defmodule Grada.Group.Consumer do
   # commits before fetching again, so nothing committed is lost, and the
   # rebalance must not wait for its request timeout.
   defp stop_all_workers(state) do
-    stop_workers(state.workers)
+    stop_workers(state.workers, stop_timeout(state))
     %{state | workers: %{}}
   end
 
-  defp stop_workers(workers) do
-    workers
-    |> Enum.map(fn {_tp, pid} -> Task.async(fn -> stop_worker(pid) end) end)
-    |> Task.await_many(10_000)
+  defp stop_timeout(state) do
+    max(2_000, min(div(state.rebalance_timeout_ms || 10_000, 2), 10_000))
   end
 
-  defp stop_worker(pid) do
+  defp stop_workers(workers, timeout) do
+    workers
+    |> Enum.map(fn {_tp, pid} -> Task.async(fn -> stop_worker(pid, timeout) end) end)
+    |> Task.await_many(timeout + 2_000)
+  end
+
+  defp stop_worker(pid, timeout) do
     ref = Process.monitor(pid)
     GenServer.cast(pid, :do_stop)
 
     receive do
       {:DOWN, ^ref, :process, _, _} -> :ok
     after
-      2_000 ->
+      timeout ->
         Process.exit(pid, :kill)
 
         receive do

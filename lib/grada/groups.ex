@@ -131,32 +131,51 @@ defmodule Grada.Groups do
     end
   end
 
-  # Run `fun.(conn)` against the group coordinator. On coordinator errors,
+  # Run `fun.(conn)` against the group coordinator. On coordinator errors
+  # (transport errors or Kafka-level coordinator errors in `{:ok, reply}`),
   # invalidate the cache and retry once with a fresh FindCoordinator.
   defp with_coordinator(service_id, group, fun, retried \\ false) do
     case coordinator_conn(service_id, group) do
       {:ok, conn} ->
-        case fun.(conn) do
-          {:error, reason} when not retried ->
-            if stale_coordinator?(reason) do
-              Logger.debug(
-                "Grada coordinator for group #{inspect(group)} is stale (#{inspect(reason)}); rediscovering"
-              )
+        result = fun.(conn)
+        stale_reason = stale_result(result, group)
 
-              invalidate_coordinator(service_id, group)
-              with_coordinator(service_id, group, fun, true)
-            else
-              {:error, reason}
-            end
+        if stale_reason != nil and not retried do
+          Logger.debug(
+            "Grada coordinator for group #{inspect(group)} is stale (#{inspect(stale_reason)}); rediscovering"
+          )
 
-          other ->
-            other
+          invalidate_coordinator(service_id, group)
+          with_coordinator(service_id, group, fun, true)
+        else
+          result
         end
 
       error ->
         error
     end
   end
+
+  defp stale_result({:error, reason}, _group) do
+    if stale_coordinator?(reason), do: reason
+  end
+
+  defp stale_result(reply, group) do
+    err = coordinator_reply_error(reply, group)
+    if err != nil and stale_coordinator?(err), do: err
+  end
+
+  defp coordinator_reply_error({:ok, %{error: error}}, _group) when not is_nil(error), do: error
+
+  defp coordinator_reply_error({:ok, resp}, group) when is_map(resp) do
+    case Map.get(resp, group) do
+      %{error: error} when not is_nil(error) -> error
+      error when is_atom(error) and error not in [nil, :ok] -> error
+      _ -> nil
+    end
+  end
+
+  defp coordinator_reply_error(_reply, _group), do: nil
 
   # The cached coordinator moved, or its broker is gone / unreachable
   defp stale_coordinator?(reason) do
@@ -313,12 +332,12 @@ defmodule Grada.Groups do
 
     with_coordinator(service_id, group, fn conn ->
       case Grada.Connection.send_request(conn, req) do
+        # v2+: an error of the whole group (a coordinator not ready yet)
+        {:ok, %{error: error}} when not is_nil(error) ->
+          parse_offset_fetch_partition(%{error: error})
+
         {:ok, %{topics: [%{partitions: [part]}]}} ->
           parse_offset_fetch_partition(part)
-
-        # v2+: an error of the whole group (a coordinator not ready yet)
-        {:ok, %{error: error}} ->
-          parse_offset_fetch_partition(%{error: error})
 
         {:ok, other} ->
           {:error, other}
@@ -411,6 +430,9 @@ defmodule Grada.Groups do
 
         {:ok, [%{name: ^topic, partitions: [%{id: ^partition}]}]} ->
           :ok
+
+        {:error, error} ->
+          {:error, error}
 
         other ->
           {:error, other}

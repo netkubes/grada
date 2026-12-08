@@ -63,6 +63,22 @@ defmodule Grada.UtilTest do
       {:ok, pid} = GenServer.start_link(Grada.EchoServer, [])
       assert Util.safe_call(pid, :ping, 1000) == :pong
     end
+
+    @tag :capture_log
+    test "returns :process_not_found when callee shuts down cleanly, propagates crashes" do
+      defmodule ShutdownServer do
+        use GenServer
+        def init(_), do: {:ok, nil}
+        def handle_call(:shutdown, _from, state), do: {:stop, {:shutdown, :closed}, state}
+        def handle_call(:crash, _from, _state), do: raise("boom")
+      end
+
+      {:ok, pid1} = GenServer.start(ShutdownServer, [])
+      assert Util.safe_call(pid1, :shutdown, 1000) == :process_not_found
+
+      {:ok, pid2} = GenServer.start(ShutdownServer, [])
+      assert catch_exit(Util.safe_call(pid2, :crash, 1000)) != :process_not_found
+    end
   end
 
   describe "send_priority/2" do

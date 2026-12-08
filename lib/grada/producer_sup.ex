@@ -47,6 +47,7 @@ defmodule Grada.ProducerSup do
 
   @impl true
   def init(service_id) do
+    Grada.Util.cache_store(__MODULE__, service_id)
     # Releases bytes still charged by producers that were killed, then drops
     # their :persistent_term entries. No producer runs yet.
     Grada.Producer.unpublish_all(service_id)

@@ -75,6 +75,7 @@ defmodule Grada.Producer do
   # Kafka retriable errors, plus transport errors (broker down, connection
   # lost, request timed out on our side)
   @retriable_errors [
+    :invalid_message,
     :not_leader_for_partition,
     :leader_not_available,
     :broker_not_available,
@@ -85,6 +86,7 @@ defmodule Grada.Producer do
     :not_enough_replicas_after_append,
     :unknown_topic_or_partition,
     :kafka_storage_error,
+    :throttling_quota_exceeded,
     :timeout,
     :process_not_found,
     :closed,
@@ -219,13 +221,13 @@ defmodule Grada.Producer do
 
   defp producer(service_id, topic, :any, key, size) do
     case Grada.Service.get_cached_topic(service_id, topic) do
-      {num, _partitions, _sticky} when key != nil ->
+      {num, _partitions, _sticky} when num > 0 and key != nil ->
         whereis(service_id, topic, key_partition(num, key))
 
-      {num, _partitions, sticky} ->
+      {num, _partitions, sticky} when num > 0 ->
         available(service_id, topic, sticky_partition(num, sticky, size), num)
 
-      nil ->
+      _ ->
         {:error, :topic_not_found}
     end
   end
@@ -257,7 +259,7 @@ defmodule Grada.Producer do
   defp check(size, max_size, shared) do
     cond do
       :atomics.get(shared, 1) == 1 -> {:error, :service_not_available}
-      size > max_size -> {:error, :message_size_too_large}
+      size + @batch_header > max_size -> {:error, :message_size_too_large}
       true -> :ok
     end
   end
@@ -379,7 +381,7 @@ defmodule Grada.Producer do
         {:error, :service_not_available}
 
       pid = Grada.Util.reg_whereis(id(service_id, topic, partition)) ->
-        {:ok, partition, pid, published(service_id, topic, partition, pid)}
+        published(service_id, topic, partition, pid)
 
       true ->
         start_producer(service_id, topic, partition)
@@ -421,10 +423,10 @@ defmodule Grada.Producer do
     case Grada.ProducerSup.add_child(service_id, spec) do
       {:ok, pid} ->
         # init/1 has stored the value, including the reply alias
-        {:ok, partition, pid, published(service_id, topic, partition, pid)}
+        published(service_id, topic, partition, pid)
 
       {:error, {:already_started, pid}} ->
-        {:ok, partition, pid, published(service_id, topic, partition, pid)}
+        published(service_id, topic, partition, pid)
 
       {:error, error} ->
         {:error, error}
@@ -441,8 +443,15 @@ defmodule Grada.Producer do
   # The value published by a producer started by another caller
   defp published(service_id, topic, partition, pid) do
     case :persistent_term.get(id(service_id, topic, partition), nil) do
-      {^pid, value} -> value
-      _ -> GenServer.call(pid, :published)
+      {^pid, value} ->
+        {:ok, partition, pid, value}
+
+      _ ->
+        case Grada.Util.safe_call(pid, :published, 5_000) do
+          {:ok, value} -> {:ok, partition, pid, value}
+          :process_not_found -> {:error, :process_not_found}
+          {:error, error} -> {:error, error}
+        end
     end
   end
 
@@ -525,6 +534,7 @@ defmodule Grada.Producer do
               buffered: 0,
               first_ts: 0,
               max_ts: 0,
+              created_at: 0,
               replies: [],
               deadline: 0,
               producer: nil,
@@ -577,8 +587,8 @@ defmodule Grada.Producer do
     retry_timer: nil,
     reset_producer?: false,
     stopping?: false,
-    # call refs whose cancel arrived before the record did
-    cancels: MapSet.new()
+    # call refs whose cancel arrived before the record did: %{ref => expire_at_ms}
+    cancels: %{}
   ]
 
   # Entries left by producers that were killed (terminate/2 did not run).
@@ -600,7 +610,7 @@ defmodule Grada.Producer do
 
   @impl true
   def init([service_id, topic, partition, broker_id, value]) do
-    {buffer, buffer_memory, max_request_size, call_timeout, max_in_flight_cfg, shared} = value
+    {buffer, buffer_memory, max_request_size, call_timeout, _max_in_flight_cfg, shared} = value
     # terminate/2 also runs on shutdown, to unpublish this producer
     Process.flag(:trap_exit, true)
     # A caller faster than this process fills the mailbox up to buffer_memory:
@@ -641,7 +651,7 @@ defmodule Grada.Producer do
     Grada.Util.cache_store(__MODULE__, {service_id, topic, partition})
 
     published =
-      {buffer, buffer_memory, max_request_size, call_timeout, max_in_flight_cfg, shared, reply_to}
+      {buffer, buffer_memory, max_request_size, call_timeout, max_in_flight, shared, reply_to}
 
     :persistent_term.put(id(service_id, topic, partition), {self(), published})
 
@@ -675,15 +685,17 @@ defmodule Grada.Producer do
       :go ->
         {:noreply, state} = noreply(insert(key, value, ts, headers, size, callback, ref, state))
 
-        if room?(state),
-          do: {:reply, :ok, state},
-          else: {:noreply, check_room_later(%{state | waiting: :queue.in(from, state.waiting)})}
+        if room?(state) do
+          {:reply, :ok, drop_cancel_ref(state, ref)}
+        else
+          {:noreply, check_room_later(%{state | waiting: :queue.in(from, state.waiting)})}
+        end
     end
   end
 
   def handle_call(:published, _from, state) do
     {_pid, value} = :persistent_term.get(id(state.service_id, state.topic, state.partition))
-    {:reply, value, state}
+    {:reply, {:ok, value}, state}
   end
 
   def handle_call(:get_info, _from, state) do
@@ -720,10 +732,10 @@ defmodule Grada.Producer do
     do: records(insert(key, value, ts, headers, size, callback, nil, state), @drain_records)
 
   # Ahead of queued records: a full mailbox must not close the batch first
-  def handle_info({:cancel, ref}, state), do: noreply(cancel(ref, state))
+  def handle_info({:cancel, ref}, state), do: maybe_stop(cancel(ref, state))
 
   def handle_info(:linger, state),
-    do: noreply(send_ready(close_batch(%{state | linger: nil})))
+    do: maybe_stop(send_ready(close_batch(%{state | linger: nil})))
 
   def handle_info({{:grada_produce, ref}, result}, state) do
     case :queue.peek(state.in_flight) do
@@ -817,8 +829,8 @@ defmodule Grada.Producer do
   end
 
   defp new_batch(ts, state) do
-    deadline = System.monotonic_time(:millisecond) + state.delivery_timeout
-    %Batch{first_ts: ts, max_ts: ts, deadline: deadline}
+    now = System.monotonic_time(:millisecond)
+    %Batch{first_ts: ts, max_ts: ts, created_at: now, deadline: now + state.delivery_timeout}
   end
 
   # linger_ms 0 still lets records already in the mailbox join the batch
@@ -889,11 +901,9 @@ defmodule Grada.Producer do
     %Producer{topic: topic, partition: partition, sender: {sender, _mon}} = state
     {batch, state} = sequence(batch, state)
 
-    records = :lists.reverse(batch.records)
-
     record_batch =
       Grada.Encode.record_batch(
-        records,
+        batch.records,
         batch.count,
         batch.first_ts,
         batch.max_ts,
@@ -962,7 +972,7 @@ defmodule Grada.Producer do
     measurements = %{
       records: batch.count,
       bytes: batch.bytes,
-      latency_ms: System.os_time(:millisecond) - batch.first_ts
+      latency_ms: System.monotonic_time(:millisecond) - batch.created_at
     }
 
     metadata = %{service: state.service_id, topic: state.topic, partition: state.partition}
@@ -975,10 +985,10 @@ defmodule Grada.Producer do
   # Callers of send/4 waiting for room go on while there is room
   defp wake_waiting(state) do
     case :queue.out(state.waiting) do
-      {{:value, from}, waiting} ->
+      {{:value, {_pid, ref} = from}, waiting} ->
         if room?(state) do
           GenServer.reply(from, :ok)
-          wake_waiting(%{state | waiting: waiting})
+          wake_waiting(drop_cancel_ref(%{state | waiting: waiting}, ref))
         else
           check_room_later(state)
         end
@@ -1128,6 +1138,9 @@ defmodule Grada.Producer do
         else: req_init_producer_id()
 
     case Grada.Connection.send_request(%{service_id: state.service_id}, request) do
+      {:ok, %{error: error}} when error in [:invalid_producer_epoch, :producer_fenced] ->
+        {:error, error, %{state | producer: {-1, -1}}}
+
       {:ok, %{error: error}} ->
         {:error, error, state}
 
@@ -1154,9 +1167,10 @@ defmodule Grada.Producer do
   end
 
   defp maybe_stop(%Producer{stopping?: true} = state) do
-    if :queue.is_empty(state.ready) and :queue.is_empty(state.in_flight) and state.retry == [],
-      do: {:stop, :normal, state},
-      else: noreply(state)
+    if state.batch == nil and :queue.is_empty(state.ready) and :queue.is_empty(state.in_flight) and
+         state.retry == [],
+       do: {:stop, :normal, state},
+       else: noreply(state)
   end
 
   defp maybe_stop(state), do: noreply(state)
@@ -1178,17 +1192,22 @@ defmodule Grada.Producer do
     end
   end
 
-  defp records_done(%Producer{batch: nil} = state), do: noreply(state)
-  defp records_done(state), do: {:noreply, state}
+  defp records_done(%Producer{stopping?: true, batch: batch} = state) when batch != nil,
+    do: maybe_stop(send_ready(close_batch(state)))
+
+  defp records_done(%Producer{batch: nil} = state), do: maybe_stop(state)
+  defp records_done(state), do: noreply(state)
 
   # The call timed out before this process read it: drop the record and let
   # the caller retry. Bytes were reserved by the caller.
   defp take_cancel(state, ref, size) do
-    if MapSet.member?(state.cancels, ref) do
-      :atomics.sub(state.buffer, 1, size)
-      {:cancelled, %{state | cancels: MapSet.delete(state.cancels, ref)}}
-    else
-      :go
+    case Map.pop(state.cancels, ref) do
+      {nil, _} ->
+        :go
+
+      {_expire_at, cancels} ->
+        :atomics.sub(state.buffer, 1, size)
+        {:cancelled, %{state | cancels: cancels}}
     end
   end
 
@@ -1204,12 +1223,29 @@ defmodule Grada.Producer do
 
       :not_open ->
         cond do
-          waiting?(state, ref) -> reply_waiter(state, ref, :ok)
-          batch_has_ref?(state, ref) -> state
-          true -> %{state | cancels: MapSet.put(state.cancels, ref)}
+          waiting?(state, ref) ->
+            reply_waiter(state, ref, :ok)
+
+          batch_has_ref?(state, ref) ->
+            state
+
+          true ->
+            now = System.monotonic_time(:millisecond)
+            cancels = prune_cancels(state.cancels, now)
+            %{state | cancels: Map.put(cancels, ref, now + state.delivery_timeout)}
         end
     end
   end
+
+  defp drop_cancel_ref(%Producer{batch: nil} = state, _ref), do: state
+
+  defp drop_cancel_ref(%Producer{batch: batch} = state, ref),
+    do: %{state | batch: %{batch | cancel_refs: List.keydelete(batch.cancel_refs, ref, 0)}}
+
+  defp prune_cancels(cancels, _now) when map_size(cancels) == 0, do: cancels
+
+  defp prune_cancels(cancels, now),
+    do: Map.filter(cancels, fn {_ref, expire_at} -> expire_at > now end)
 
   defp waiting?(state, ref) do
     Enum.any?(:queue.to_list(state.waiting), fn
@@ -1256,7 +1292,8 @@ defmodule Grada.Producer do
         count: count - 1,
         bytes: IO.iodata_length(records),
         buffered: batch.buffered - size,
-        max_ts: batch.first_ts + Enum.max(Enum.map(records, &timestamp_delta/1)),
+        max_ts:
+          max(batch.first_ts, batch.first_ts + Enum.max(Enum.map(records, &timestamp_delta/1))),
         replies: for({from, i} <- batch.replies, i != index, do: {from, shifted.(i)}),
         cancel_refs:
           for({r, i, s, f} <- batch.cancel_refs, i != index, do: {r, shifted.(i), s, f})
@@ -1313,7 +1350,7 @@ defmodule Grada.Producer do
   end
 
   defp forget_cancels(state, batch) do
-    cancels = Enum.reduce(batch.cancel_refs, state.cancels, &MapSet.delete(&2, elem(&1, 0)))
+    cancels = Enum.reduce(batch.cancel_refs, state.cancels, &Map.delete(&2, elem(&1, 0)))
     %{state | cancels: cancels}
   end
 

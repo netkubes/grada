@@ -49,11 +49,21 @@ defmodule Grada.Util do
     try do
       GenServer.call(dest, msg, timeout)
     catch
-      :exit, {:noproc, _} -> :process_not_found
-      :exit, {:normal, _} -> :process_not_found
-      :exit, {:timeout, _} -> {:error, :timeout}
-      # the callee died while handling the call: callers retry with a new one
-      :exit, {_reason, {GenServer, :call, _}} -> :process_not_found
+      :exit, {:noproc, _} ->
+        :process_not_found
+
+      :exit, {:normal, _} ->
+        :process_not_found
+
+      :exit, {:timeout, _} ->
+        {:error, :timeout}
+
+      # the callee shut down cleanly or was killed while handling the call:
+      # callers retry with a new one; unexpected crashes propagate
+      :exit, {reason, {GenServer, :call, _}}
+      when reason in [:normal, :shutdown, :killed, :closed] or
+             (is_tuple(reason) and elem(reason, 0) == :shutdown) ->
+        :process_not_found
     end
   end
 

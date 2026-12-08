@@ -60,31 +60,35 @@ When `:partition` is `:any` (the default), as the Java default partitioner:
 sequenceDiagram
     participant App as Caller
     participant Producer as Partition producer
+    participant Sender as Broker sender
     participant Connection
     participant Kafka
-    App->>Producer: cast record (send/4) or call (send_sync/4)
+    App->>Producer: send record (send/4) or call (send_sync/4)
     Note over Producer: encode the record into the open batch
-    Note over Producer: batch_size bytes or linger_ms
-    Producer->>Connection: Produce request (iodata), async
+    Note over Producer: batch_size bytes or linger_ms (close to one binary)
+    Producer->>Sender: encoded batch (async)
+    Sender->>Connection: Produce request (one batch per partition)
     Connection->>Kafka: up to 5 requests in flight
     Kafka-->>Connection: base offset / error
-    Connection-->>Producer: response
+    Connection-->>Sender: response
+    Sender-->>Producer: partition result (priority message)
     Producer-->>App: send_sync callers get their offsets
 ```
 
 Per record:
 
 1. **The caller** picks the partition, reserves the record's bytes in the
-   partition's buffer (an `:atomics` counter) and casts the record to the
-   partition producer. Producers are found through `:persistent_term`, with
-   no process round trip.
+   partition's buffer (an `:atomics` counter) and sends the record to the
+   partition producer (a plain Erlang message for `send/4`, a `GenServer`
+   call for `send_sync/4`). Producers are found through `:persistent_term`,
+   with no process round trip.
 2. **The partition producer** encodes the record as a v2 record and appends
-   it to the open batch: a batch is a list of encoded records (iodata), so
-   record bytes are only copied once more, into the socket.
+   it to the open batch.
 
 Per batch: the producer closes it at `batch_size` bytes or `linger_ms` after
-its first record, adds the batch header and CRC, and hands it to the sender
-of its leader without waiting; records keep accumulating meanwhile.
+its first record, flattens its records into one off-heap binary, adds the
+batch header and CRC, and hands it to the sender of its leader without
+waiting; records keep accumulating meanwhile.
 
 3. **The sender** (`Grada.Sender`, one per broker, as the Java client's
    sender thread) packs the ready batches of every partition of that broker

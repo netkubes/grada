@@ -1,12 +1,41 @@
 # Introduction
 
-Grada is a Kafka client written in Elixir, with no native code required
-and no other Kafka library underneath: it speaks the Kafka protocol
-itself. It follows the Java client: the same names, defaults and
-behaviour where it matters (partitioning, idempotence, consumer groups,
-retries), and about the same speed: around a million records per second
-produced from one process, and several million consumed
-([Benchmarks](benchmarks.md)).
+Grada is a full-featured Kafka client written in pure Elixir, with one
+required dependency (`:telemetry`), no native code required, and no other
+Kafka library underneath: it speaks the Kafka protocol itself across 33 APIs.
+
+It is designed around two goals:
+
+1. **Familiar Java-client semantics**: the same names, defaults and
+   behaviour where it matters (partitioning, idempotence, consumer groups,
+   retries, `Grada.Admin`), wrapped in a single `use Grada` module and
+   idiomatic Elixir structs.
+2. **Native-class speed with OTP resilience**: around a million records per
+   second produced from one process, several million consumed in parallel,
+   and 10×–20× less memory than the JVM ([Benchmarks](benchmarks.md)) — with
+   per-partition process isolation, bounded off-heap buffers, and no native
+   crashes in the core client.
+
+## At a glance
+
+```elixir
+defmodule MyClient do
+  use Grada
+
+  @impl true
+  def handle_record(%Grada.ConsumerRecord{offset: offset, value: value}) do
+    IO.inspect({offset, value})
+    :ok
+  end
+end
+
+# Under your application supervisor
+{MyClient, bootstrap_servers: ["localhost:9092"]}
+
+:ok = MyClient.send("events", "hello", key: "user-1")
+{:ok, %Grada.RecordMetadata{offset: offset}} = MyClient.send_sync("events", "hello", key: "user-1")
+{:ok, _member} = MyClient.subscribe(["events"], group_id: "my-service")
+```
 
 ## What it does
 
@@ -18,17 +47,18 @@ produced from one process, and several million consumed
   auto-commit as Java, or commits after processing; one process per
   partition, in parallel
 - **Offsets**: beginning, end, by time, committed
-- **Administration**: topics, configs, partitions, records, groups, ACLs,
-  quotas, leader elections, reassignments, log dirs (`Grada.Admin`)
+- **Administration**: topics, configs, partitions, records, groups and lag,
+  ACLs, quotas, leader elections, reassignments, log dirs (`Grada.Admin`)
 - **Security**: TLS with verification by default, SASL PLAIN,
   SCRAM-SHA-256/512 and OAUTHBEARER
 - **Observability**: `:telemetry` events, `Telemetry.Metrics` definitions
   for Prometheus or LiveDashboard, and `status/1`
 - **Several clusters** at once: each `use Grada` module is its own client
 
-It is tested against the Java client's bytes, on Kafka 3.8 and 4.1, under
-broker failures, and with Kafka's own system tests
-([Test Suite](testing/test-suite.md)).
+It is tested against the Java client's bytes (356 golden cases), on Kafka
+3.8 and 4.1, under broker failures (0 acknowledged records lost, 0 send
+errors), and with Kafka's own system tests (21/21 ducktape): see
+[Test Suite](testing/test-suite.md).
 
 ## What it does not do
 

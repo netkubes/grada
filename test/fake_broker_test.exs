@@ -1335,6 +1335,113 @@ defmodule Grada.FakeBrokerTest do
     end
   end
 
+  describe "regression fixes" do
+    test "Sender preserves :cancel ahead of :batch in its mailbox", %{
+      broker: broker,
+      servers: servers
+    } do
+      start(servers, linger_ms: 0)
+      {:ok, sender} = Grada.Sender.get(Client, 1, 0, -1)
+      # Encode two valid single-record batches
+      {rec1, _} = Grada.Encode.record(0, 0, nil, "old", [])
+      {rec2, _} = Grada.Encode.record(0, 0, nil, "new", [])
+      now = System.os_time(:millisecond)
+      b1 = IO.iodata_to_binary(Grada.Encode.record_batch([rec1], 1, now, now, :none, nil, {-1, -1}, -1))
+      b2 = IO.iodata_to_binary(Grada.Encode.record_batch([rec2], 1, now, now, :none, nil, {-1, -1}, -1))
+
+      # Queue [:batch b1, :cancel, :batch b2] while the sender is suspended so
+      # all three sit in its mailbox together and batches/3 drains them in order
+      :sys.suspend(sender)
+      ref1 = make_ref()
+      ref2 = make_ref()
+      Grada.Sender.send_batch(sender, self(), ref1, "t", 0, b1)
+      Grada.Sender.cancel(sender, self(), "t", 0)
+      Grada.Sender.send_batch(sender, self(), ref2, "t", 0, b2)
+      :sys.resume(sender)
+
+      assert_receive {{:grada_produce, ^ref2}, {:ok, %{offset: 0}}}, 5_000
+      refute_received {{:grada_produce, ^ref1}, _}
+      assert [{0, nil, "new"}] = FakeBroker.log(broker, "t", 0)
+    end
+
+    test "Consumer start_at: :committed queries only its own partition offsets", %{
+      broker: broker,
+      servers: servers
+    } do
+      start(servers, linger_ms: 0, fetch_max_wait_ms: 50)
+      port = FakeBroker.port(broker)
+      coord_reply = <<0::16, 1::32, 9::16, "127.0.0.1", port::32>>
+      offset_fetch_reply = <<1::32, 2::16, "t8", 1::32, 3::32, -1::signed-64, -1::signed-16, 0::16>>
+
+      FakeBroker.on(broker, 10, fn _, _ -> {:reply, coord_reply} end, 10)
+      FakeBroker.on(broker, 9, fn _, _ -> {:reply, offset_fetch_reply} end, 10)
+
+      {:ok, _} = Client.send_sync("t8", "v0", partition: 3)
+
+      {:ok, _pid} =
+        Grada.Consumer.start(Client, "t8", 3,
+          start_at: :committed,
+          group_id: "cg-single-part",
+          auto_offset_reset: :earliest
+        )
+
+      assert_receive {:record, %Grada.ConsumerRecord{topic: "t8", partition: 3, value: "v0"}}, 5_000
+      # Only 2 ListOffsets RPCs (:first and :next) for partition 3, not 16 for all 8 partitions
+      assert length(FakeBroker.requests(broker, @list_offsets)) == 2
+      assert length(FakeBroker.requests(broker, 9)) == 1
+    end
+
+    test "stale coordinator cache is invalidated on transport error in offset_commit", %{
+      broker: broker,
+      servers: servers
+    } do
+      start(servers, linger_ms: 0)
+      port = FakeBroker.port(broker)
+      coord_reply = <<0::16, 1::32, 9::16, "127.0.0.1", port::32>>
+      commit_reply = <<1::32, 1::16, "t", 1::32, 0::32, 0::16>>
+
+      FakeBroker.on(broker, 10, fn _, _ -> {:reply, coord_reply} end, 10)
+      FakeBroker.on(broker, 8, fn _, _ -> {:reply, commit_reply} end, 10)
+
+      # Poison the cached coordinator with a non-existent broker id 999
+      :persistent_term.put({Grada.Groups, Client, :coordinator, "cg-stale"}, 999)
+      on_exit(fn -> Grada.Groups.invalidate_coordinator(Client, "cg-stale") end)
+
+      assert :ok = Grada.Groups.offset_commit(Client, "cg-stale", "t", 0, 5, "")
+      assert length(FakeBroker.requests(broker, 10)) >= 1
+    end
+
+    test "Producer returns :topic_not_found instead of ArithmeticError on 0-partition cache", %{
+      servers: servers
+    } do
+      start(servers, linger_ms: 0)
+      :persistent_term.put({Grada.Service, Client, :topics, "empty"}, {0, %{}, nil})
+      on_exit(fn -> :persistent_term.erase({Grada.Service, Client, :topics, "empty"}) end)
+
+      assert {:error, :topic_not_found} = Client.send("empty", "v", key: "k")
+      assert {:error, :topic_not_found} = Client.send("empty", "v", [])
+    end
+
+    test "idle timeout does not kill a connection while a request is in flight", %{
+      broker: broker,
+      servers: servers
+    } do
+      start(servers, connections_max_idle_ms: 150, linger_ms: 0)
+      # Delay ListOffsets longer than connections_max_idle_ms
+      FakeBroker.on(broker, @list_offsets, fn _vsn, _body -> {:delay, 300} end)
+
+      assert {:ok, 0} = Grada.get_offset(Client, "t", 0, :next)
+    end
+
+    test "Admin.elect_leaders rejects invalid election_type", %{servers: servers} do
+      start(servers)
+
+      assert_raise ArgumentError, ~r/invalid election_type/, fn ->
+        apply(Grada.Admin, :elect_leaders, [Client, :bogus])
+      end
+    end
+  end
+
   ## Helpers
 
   # InitProducerId v3+ body: {producer_id, producer_epoch}. The version is

@@ -27,4 +27,16 @@ defmodule Grada.ConfigTest do
     Grada.Config.put_config(OtpAppClient, [])
     assert Grada.Config.get_config(OtpAppClient).client_id == "only-env"
   end
+
+  test "socket_opts preserves nested Erlang TLS/TCP option lists and tuples verbatim" do
+    opts = [
+      :inet6,
+      {:raw, 6, 18, <<1::32>>},
+      customize_hostname_check: [match_fun: :public_key.pkix_verify_hostname_match_fun(:https)],
+      signature_algs: [{:sha256, :ecdsa}, {:sha256, :rsa}]
+    ]
+
+    Grada.Config.put_config(OtpAppClient, socket_opts: opts)
+    assert Grada.Config.get_config(OtpAppClient).socket_opts == opts
+  end
 end

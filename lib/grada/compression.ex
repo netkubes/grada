@@ -30,6 +30,8 @@ defmodule Grada.Compression do
   See the [Compression](compression.html) guide.
   """
 
+  import Bitwise
+
   # The codecs are optional dependencies: an application without them
   # compiles Grada without warnings
   @compile {:no_warn_undefined, [:snappyer, :lz4b_frame, :ezstd]}
@@ -251,12 +253,32 @@ defmodule Grada.Compression do
 
   defp do_decompress(:zstd, bin) do
     case :ezstd.decompress(bin) do
-      out when is_binary(out) -> {:ok, out}
-      _error -> zstd_stream_decompress(bin)
+      out when is_binary(out) ->
+        {:ok, out}
+
+      {:error, reason}
+      when reason in ["frame too large or invalid", "Destination buffer is too small"] ->
+        case split_zstd_frames(bin) do
+          {:ok, frames} -> decompress_zstd_frames(frames, [])
+          :error -> {:error, :truncated_zstd_frame}
+        end
+
+      {:error, _} = error ->
+        error
     end
   end
 
-  # Fallback for frames ezstd:decompress/1 cannot size up front
+  defp decompress_zstd_frames([], acc), do: {:ok, IO.iodata_to_binary(Enum.reverse(acc))}
+
+  defp decompress_zstd_frames([frame | rest], acc) do
+    case zstd_stream_decompress(frame) do
+      {:ok, out} -> decompress_zstd_frames(rest, [out | acc])
+      {:error, _} = error -> error
+    end
+  end
+
+  # Fallback for complete frames ezstd:decompress/1 cannot size up front (0-byte
+  # frames, concatenated frames, or streaming frames exceeding its single-shot bound)
   defp zstd_stream_decompress(bin) do
     ctx = :ezstd.create_decompression_context(128 * 1024)
 
@@ -265,6 +287,109 @@ defmodule Grada.Compression do
       out -> {:ok, IO.iodata_to_binary(out)}
     end
   end
+
+  # RFC 8878 §3.1.1: split `bin` into complete zstd frames, rejecting any
+  # truncated block or trailing garbage (ezstd's streaming NIF returns partial
+  # output on truncated input and stops after the first frame on concatenated input).
+  defp split_zstd_frames(<<>>), do: :error
+  defp split_zstd_frames(bin), do: scan_zstd_frames(bin, [])
+
+  defp scan_zstd_frames(<<>>, acc), do: {:ok, Enum.reverse(acc)}
+
+  # Standard zstd frame
+  defp scan_zstd_frames(<<0x28, 0xB5, 0x2F, 0xFD, fhd::8, rest::binary>> = bin, acc) do
+    fcs_flag = fhd >>> 6
+    single_segment = fhd >>> 5 &&& 1
+    checksum_flag = fhd >>> 2 &&& 1
+    dict_id_flag = fhd &&& 3
+
+    win_bytes = if single_segment == 1, do: 0, else: 1
+    dict_bytes = zstd_field_size(dict_id_flag)
+
+    fcs_bytes =
+      case {fcs_flag, single_segment} do
+        {0, 0} -> 0
+        {0, 1} -> 1
+        {1, _} -> 2
+        {2, _} -> 4
+        {3, _} -> 8
+      end
+
+    header_extra = win_bytes + dict_bytes + fcs_bytes
+
+    case rest do
+      <<_::binary-size(^header_extra), blocks::binary>> ->
+        case skip_zstd_blocks(blocks, checksum_flag == 1) do
+          {:ok, tail} ->
+            frame_len = byte_size(bin) - byte_size(tail)
+            frame = binary_part(bin, 0, frame_len)
+            scan_zstd_frames(tail, [frame | acc])
+
+          :error ->
+            :error
+        end
+
+      _ ->
+        :error
+    end
+  end
+
+  # Skippable frame (magic 0x184D2A50..0x184D2A5F): skip without decompressing
+  defp scan_zstd_frames(<<magic::little-32, size::little-32, rest::binary>>, acc)
+       when magic >= 0x184D2A50 and magic <= 0x184D2A5F do
+    case rest do
+      <<_::binary-size(^size), tail::binary>> -> scan_zstd_frames(tail, acc)
+      _ -> :error
+    end
+  end
+
+  defp scan_zstd_frames(_, _acc), do: :error
+
+  defp zstd_field_size(0), do: 0
+  defp zstd_field_size(1), do: 1
+  defp zstd_field_size(2), do: 2
+  defp zstd_field_size(3), do: 4
+
+  defp skip_zstd_blocks(<<b0::8, b1::8, b2::8, rest::binary>>, checksum?) do
+    header = b0 ||| b1 <<< 8 ||| b2 <<< 16
+    last? = (header &&& 1) == 1
+    block_type = header >>> 1 &&& 3
+    block_size = header >>> 3
+
+    payload_size =
+      case block_type do
+        # Raw or Compressed block
+        t when t in [0, 2] -> block_size
+        # RLE block is always 1 byte on the wire
+        1 -> 1
+        # Reserved block type
+        3 -> :invalid
+      end
+
+    case payload_size do
+      :invalid ->
+        :error
+
+      n ->
+        case rest do
+          <<_::binary-size(^n), tail::binary>> ->
+            if last? do
+              skip_zstd_trailer(tail, checksum?)
+            else
+              skip_zstd_blocks(tail, checksum?)
+            end
+
+          _ ->
+            :error
+        end
+    end
+  end
+
+  defp skip_zstd_blocks(_, _), do: :error
+
+  defp skip_zstd_trailer(<<_checksum::32, tail::binary>>, true), do: {:ok, tail}
+  defp skip_zstd_trailer(_, true), do: :error
+  defp skip_zstd_trailer(tail, false), do: {:ok, tail}
 
   defp xerial_compress(bin) do
     chunks = xerial_chunks(bin, [])

@@ -96,8 +96,13 @@ defmodule Grada.Service do
     Gets the current list of brokers from the last successful metadata retrieval
   """
   @spec get_brokers(Grada.service_id()) :: {:ok, Grada.brokers()} | {:error, term}
-  def get_brokers(service_id),
-    do: GenServer.call(via(service_id), :get_brokers)
+  def get_brokers(service_id) do
+    case Grada.Util.safe_call(via(service_id), :get_brokers, 5_000) do
+      {:ok, brokers} -> {:ok, brokers}
+      :process_not_found -> {:error, :not_started}
+      {:error, error} -> {:error, error}
+    end
+  end
 
   @doc """
     Gets the current list of topics from the last successful metadata retrieval
@@ -244,6 +249,22 @@ defmodule Grada.Service do
   end
 
   @impl true
+  def handle_cast({:updated_metadata, brokers, topics}, %Service{ready: false} = state) do
+    {topics, missing} = keep_missing(state, topics)
+
+    if map_size(brokers) > 0 do
+      init_api_versions(state.service_id, brokers)
+      state = %Service{state | brokers: brokers, topics: topics, missing: missing, ready: true}
+      do_cache_topics(state)
+      send(self(), :update_metadata)
+      {:noreply, state}
+    else
+      state = %Service{state | topics: topics, missing: missing}
+      do_cache_topics(state)
+      {:noreply, state}
+    end
+  end
+
   def handle_cast({:updated_metadata, brokers, topics}, %Service{} = state) do
     {topics, missing} = keep_missing(state, topics)
     state = %Service{state | brokers: brokers, topics: topics, missing: missing, ready: true}
@@ -350,10 +371,7 @@ defmodule Grada.Service do
   def normalize_broker_list(brokers) do
     Enum.map(brokers, fn
       server when is_binary(server) ->
-        case String.split(String.trim(server), ":") do
-          [host, port] -> %{host: host, port: String.to_integer(port)}
-          [host] -> %{host: host, port: 9092}
-        end
+        parse_broker_string(server)
 
       %{host: host} = b ->
         %{host: host, port: Map.get(b, :port, 9092)}
@@ -364,6 +382,26 @@ defmodule Grada.Service do
       other ->
         other
     end)
+  end
+
+  defp parse_broker_string(server) do
+    s = String.trim(server)
+
+    case s do
+      "[" <> rest ->
+        case String.split(rest, "]", parts: 2) do
+          [host, ":" <> port] -> %{host: host, port: String.to_integer(port)}
+          [host, ""] -> %{host: host, port: 9092}
+        end
+
+      _ ->
+        case String.split(s, ":") do
+          [host, port] -> %{host: host, port: String.to_integer(port)}
+          [host] -> %{host: host, port: 9092}
+          # Bare IPv6 address without brackets (e.g. "::1")
+          _ -> %{host: s, port: 9092}
+        end
+    end
   end
 
   # Temporary broker map keyed by index so get_brokers/send_request can resolve
@@ -469,14 +507,9 @@ defmodule Grada.Service do
   # broker is given, as Grada.Connection would ask this process for one; a
   # failure leaves the oldest versions and must not stop the service
   defp init_api_versions(service_id, brokers) do
-    [%{host: host, port: port} | _] = Map.values(brokers)
-
-    do_get_api_versions(service_id, %{
-      service_id: service_id,
-      host: host,
-      port: port,
-      group: :shared
-    })
+    brokers
+    |> Map.values()
+    |> init_api_versions_from_brokers(service_id)
   catch
     kind, reason ->
       Logger.error(
@@ -486,9 +519,23 @@ defmodule Grada.Service do
       save_api_versions(service_id, %{})
   end
 
+  defp init_api_versions_from_brokers([], service_id) do
+    Logger.error("Grada (#{inspect(service_id)}): Could not get API versions from any broker!")
+    save_api_versions(service_id, %{})
+  end
+
+  defp init_api_versions_from_brokers([%{host: host, port: port} | rest], service_id) do
+    conn = %{service_id: service_id, host: host, port: port, group: :shared}
+
+    case do_get_api_versions(service_id, conn) do
+      :ok -> :ok
+      {:error, _} -> init_api_versions_from_brokers(rest, service_id)
+    end
+  end
+
   defp do_get_api_versions(service_id, conn) do
     case Grada.Connection.send_request(conn, req_api_versions()) do
-      {:ok, versions} ->
+      {:ok, versions} when is_list(versions) ->
         config = Grada.Config.get_config(service_id)
         versions = make_api_versions(versions, config, [])
 
@@ -497,19 +544,21 @@ defmodule Grada.Service do
           _ -> save_api_versions(service_id, versions)
         end
 
+      {:ok, {:error, error}} ->
+        Logger.error("Grada (#{service_id}): Could not get API versions!: #{inspect(error)}")
+        {:error, error}
+
       {:error, error} ->
         Logger.error("Grada (#{service_id}): Could not get API versions!: #{inspect(error)}")
-        save_api_versions(service_id, %{})
+        {:error, error}
     end
   end
 
   defp make_api_versions([], _config, acc), do: Map.new(acc)
 
-  defp make_api_versions([{api_key, {api_name, kafka_min, kafka_max}} | rest], config, acc) do
+  defp make_api_versions([{api_key, {api_name, _kafka_min, kafka_max}} | rest], config, acc) do
     {supported_min, supported_max} = supported_api_vsns(api_name)
-    max = min(supported_max, kafka_max)
-    min = max(supported_min, kafka_min)
-    vsn = max(min, max)
+    vsn = min(supported_max, max(supported_min, min(supported_max, kafka_max)))
 
     acc = [{api_key, {api_name, vsn}} | acc]
     make_api_versions(rest, config, acc)
@@ -559,7 +608,8 @@ defmodule Grada.Service do
 
   # {num_partitions, partitions, sticky}: `sticky` is the counter of the
   # sticky partitioner (Grada.Producer), kept across metadata changes
-  defp do_cache_topics(service_id, batch_size, [{topic, %{partitions: partitions}} | rest]) do
+  defp do_cache_topics(service_id, batch_size, [{topic, %{partitions: partitions}} | rest])
+       when map_size(partitions) > 0 do
     num = map_size(partitions)
 
     case get_cached_topic(service_id, topic) do
@@ -579,8 +629,13 @@ defmodule Grada.Service do
     do_cache_topics(service_id, batch_size, rest)
   end
 
-  defp do_cache_topics(service_id, batch_size, [_ | rest]),
-    do: do_cache_topics(service_id, batch_size, rest)
+  defp do_cache_topics(service_id, batch_size, [{topic, _} | rest]) do
+    if get_cached_topic(service_id, topic) != nil do
+      :persistent_term.erase({__MODULE__, service_id, :topics, topic})
+    end
+
+    do_cache_topics(service_id, batch_size, rest)
+  end
 
   defp do_start_consumers(%Service{ready: false}), do: :ok
 
@@ -601,7 +656,7 @@ defmodule Grada.Service do
 
   defp do_start_consumers([%{topic: topic} = opts | rest], service_id, topics) do
     case topics do
-      %{^topic => %{partitions: topic_partitions}} ->
+      %{^topic => %{partitions: topic_partitions}} when map_size(topic_partitions) > 0 ->
         partitions =
           case opts do
             %{partitions: opt_partitions} when opt_partitions != [] ->

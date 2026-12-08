@@ -72,6 +72,8 @@ defmodule Grada.ProducerTest do
             :request_timed_out,
             :not_enough_replicas,
             :unknown_topic_or_partition,
+            :invalid_message,
+            :throttling_quota_exceeded,
             # transport errors on our side
             :timeout,
             :econnrefused

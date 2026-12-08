@@ -86,6 +86,8 @@ defmodule Grada.Fetcher do
     # an empty response while a partition was out of credit: wait for a credit
     idle?: false,
     idle_timer: nil,
+    # waiting for another broker's fetcher to release shared fetch_max_bytes
+    room_timer: nil,
     # a broker quota holds the next request for a while (KIP-219)
     throttled?: false
   ]
@@ -214,7 +216,7 @@ defmodule Grada.Fetcher do
       %Partition{ref: ^ref, mon: mon} = partition ->
         demonitor(mon)
         state = release(state, partition)
-        {:noreply, send_ready(%{state | partitions: Map.delete(state.partitions, tp)})}
+        {:noreply, send_ready(active(%{state | partitions: Map.delete(state.partitions, tp)}))}
 
       _ ->
         {:noreply, state}
@@ -241,6 +243,8 @@ defmodule Grada.Fetcher do
 
   def handle_info(:idle, state), do: {:noreply, send_ready(active(%{state | idle_timer: nil}))}
 
+  def handle_info(:room, state), do: {:noreply, send_ready(%{state | room_timer: nil})}
+
   def handle_info(:unthrottle, state), do: {:noreply, send_ready(%{state | throttled?: false})}
 
   def handle_info({:DOWN, mon, :process, _pid, reason}, %Fetcher{conn: {_, mon}} = state) do
@@ -257,6 +261,7 @@ defmodule Grada.Fetcher do
     state =
       Enum.reduce(gone, %{state | partitions: Map.new(partitions)}, &release(&2, elem(&1, 1)))
 
+    state = if gone != [], do: active(state), else: state
     {:noreply, send_ready(state)}
   end
 
@@ -292,9 +297,11 @@ defmodule Grada.Fetcher do
         state
 
       room <= 0 and state.buffered > 0 ->
-        state
+        check_room_later(state)
 
       true ->
+        state = cancel_room_timer(state)
+
         case connect(state) do
           {:ok, state} ->
             send_request(fetchable, max(room, 1), state)
@@ -511,6 +518,18 @@ defmodule Grada.Fetcher do
     Process.demonitor(mon, [:flush])
     Grada.Connection.stop(pid)
     %{state | conn: nil}
+  end
+
+  defp check_room_later(%Fetcher{room_timer: nil} = state),
+    do: %{state | room_timer: Process.send_after(self(), :room, 20)}
+
+  defp check_room_later(state), do: state
+
+  defp cancel_room_timer(%Fetcher{room_timer: nil} = state), do: state
+
+  defp cancel_room_timer(%Fetcher{room_timer: timer} = state) do
+    Process.cancel_timer(timer)
+    %{state | room_timer: nil}
   end
 
   defp demonitor(mon) do

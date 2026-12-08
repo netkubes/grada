@@ -3,6 +3,13 @@
 This guide gets you from a blank module to sending, fetching, and consuming
 against a local Kafka broker. Names follow the Java client.
 
+> **Need a local broker?** From a checkout of Grada, start a single-node
+> Kafka 4.1 broker with:
+>
+> ```bash
+> docker compose -f examples/docker-compose.yml up -d --wait
+> ```
+
 ## 1. Define a client module
 
 ```elixir

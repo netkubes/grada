@@ -47,6 +47,7 @@ defmodule Grada.ConsumerSup do
 
   @impl true
   def init(service_id) do
+    Grada.Util.cache_store(__MODULE__, service_id)
     # no fetcher runs yet: no delivery is held
     :atomics.put(Grada.Config.consumers(service_id), 1, 0)
     # Grada.Service starts first: the configured consumers can start now

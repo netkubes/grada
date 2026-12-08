@@ -22,6 +22,27 @@ defmodule Grada.SaslTest do
   test "SCRAM rejects a server nonce that does not extend the client's" do
     {_first, client} = Grada.Sasl.scram_first("user", "abc")
     assert {:error, :sasl_scram_nonce} = Grada.Sasl.scram_final(:sha256, "p", client, "r=xyz,s=c2FsdA==,i=4096")
+    # server must contribute entropy beyond the client nonce (RFC 5802 §5.1)
+    assert {:error, :sasl_scram_nonce} = Grada.Sasl.scram_final(:sha256, "p", client, "r=abc,s=c2FsdA==,i=4096")
+  end
+
+  test "SCRAM rejects mandatory extensions, invalid salt/base64, and out-of-range iterations" do
+    {_first, client} = Grada.Sasl.scram_first("user", "abc")
+
+    assert {:error, {:sasl_scram_unsupported_extension, "ext"}} =
+             Grada.Sasl.scram_final(:sha256, "p", client, "m=ext,r=abcdef,s=c2FsdA==,i=4096")
+
+    assert {:error, {:sasl_scram, _}} =
+             Grada.Sasl.scram_final(:sha256, "p", client, "r=abcdef,s=not!base64,i=4096")
+
+    assert {:error, {:sasl_scram, _}} =
+             Grada.Sasl.scram_final(:sha256, "p", client, "r=abcdef,s=c2FsdA==,i=0")
+
+    assert {:error, {:sasl_scram, _}} =
+             Grada.Sasl.scram_final(:sha256, "p", client, "r=abcdef,s=c2FsdA==,i=2000000000")
+
+    assert {:error, :sasl_scram_server_signature} =
+             Grada.Sasl.scram_verify("v=not!base64", :crypto.strong_rand_bytes(32))
   end
 
   test "SCRAM server errors" do

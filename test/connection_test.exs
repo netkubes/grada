@@ -55,6 +55,15 @@ defmodule Grada.ConnectionTest do
       opts = Connection.ssl_socket_opts(%{}, "broker", [])
       assert Keyword.get(opts, :verify) == :verify_peer
     end
+
+    test "IPv4 and IPv6 literal hosts omit SNI (RFC 6066)" do
+      opts_v4 = Connection.ssl_socket_opts(%{ssl_verify: true}, "127.0.0.1", verify: :verify_none)
+      refute Keyword.has_key?(opts_v4, :server_name_indication)
+      refute Keyword.has_key?(opts_v4, :cacerts)
+
+      opts_v6 = Connection.ssl_socket_opts(%{ssl_verify: true}, "::1", verify: :verify_none)
+      refute Keyword.has_key?(opts_v6, :server_name_indication)
+    end
   end
 
   describe "get_ips/1" do

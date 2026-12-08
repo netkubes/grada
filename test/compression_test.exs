@@ -91,6 +91,28 @@ defmodule Grada.CompressionTest do
       frame = IO.iodata_to_binary(:ezstd.compress_streaming_end(ctx, data))
       assert {:ok, ^data} = Compression.decompress(4, frame)
     end
+
+    test "rejects empty, truncated, and corrupt zstd frames" do
+      assert {:error, {:corrupt, :zstd, _}} = Compression.decompress(:zstd, <<>>)
+
+      {:ok, normal} = Compression.compress(:zstd, :binary.copy("kafka ", 5_000))
+      trunc_normal = binary_part(normal, 0, byte_size(normal) - 1)
+      assert {:error, {:corrupt, :zstd, _}} = Compression.decompress(:zstd, trunc_normal)
+
+      ctx = :ezstd.create_compression_context(64 * 1024)
+      stream = IO.iodata_to_binary(:ezstd.compress_streaming_end(ctx, :binary.copy("zstd ", 50_000)))
+      trunc_stream = binary_part(stream, 0, byte_size(stream) - 1)
+      assert {:error, {:corrupt, :zstd, _}} = Compression.decompress(:zstd, trunc_stream)
+
+      half_stream = binary_part(stream, 0, div(byte_size(stream), 2))
+      assert {:error, {:corrupt, :zstd, _}} = Compression.decompress(:zstd, half_stream)
+    end
+
+    test "reads concatenated valid zstd frames" do
+      {:ok, a} = Compression.compress(:zstd, "hello ")
+      {:ok, b} = Compression.compress(:zstd, "world")
+      assert {:ok, "hello world"} = Compression.decompress(:zstd, a <> b)
+    end
   end
 
   describe "corrupt input" do

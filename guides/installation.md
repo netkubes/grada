@@ -26,7 +26,7 @@ possible; add the ones you want to your own deps, and Grada uses them:
 
 | Dependency | For | Licence |
 |---|---|---|
-| `{:crc32cer, "~> 0.1.10"}` | CRC32-C of record batches with less CPU (a pure-Elixir version is always there) | Apache-2.0 |
+| `{:crc32cer, "~> 1.1"}` | CRC32-C of record batches with less CPU (a pure-Elixir version is always there) | Apache-2.0 |
 | `{:snappyer, "~> 1.2"}` | snappy compression | Apache-2.0 |
 | `{:lz4b, "~> 0.0.13"}` | lz4 compression | **GPL-3.0-or-later** |
 | `{:ezstd, "~> 1.2"}` | zstd compression | MIT |

@@ -46,6 +46,7 @@ defmodule Grada.ConnectionSup do
 
   @impl true
   def init(service_id) do
+    Grada.Util.cache_store(__MODULE__, service_id)
     # a service starting again (maybe with another config) connects at once
     :ets.match_delete(Grada.Connection, {{service_id, :_, :_}, :_, :_, :_})
     Supervisor.init([], strategy: :one_for_one)

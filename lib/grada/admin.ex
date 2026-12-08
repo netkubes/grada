@@ -242,9 +242,15 @@ defmodule Grada.Admin do
       result =
         retry_coordinator(fn ->
           case Grada.Groups.send_to_coordinator(service_id, group, req) do
-            {:ok, %{^group => :ok}} -> :ok
-            {:ok, %{^group => error}} -> {:error, error}
-            {:error, error} -> {:error, error}
+            {:ok, %{^group => :ok}} ->
+              Grada.Groups.invalidate_coordinator(service_id, group)
+              :ok
+
+            {:ok, %{^group => error}} ->
+              {:error, error}
+
+            {:error, error} ->
+              {:error, error}
           end
         end)
 
@@ -414,8 +420,8 @@ defmodule Grada.Admin do
   defp describe_group(service_id, group) do
     req = req_describe_groups(groups: [group])
 
-    with {:ok, %{id: coordinator}} <- Grada.Groups.get_cached_coordinator(service_id, group),
-         {:ok, %{^group => data}} <- Grada.Groups.send_to_coordinator(service_id, group, req) do
+    with {:ok, %{^group => data}} <- Grada.Groups.send_to_coordinator(service_id, group, req),
+         {:ok, %{id: coordinator}} <- Grada.Groups.get_cached_coordinator(service_id, group) do
       case data do
         # DescribeGroups v6 (Kafka 4.1) instead of a "Dead" group
         %{error: :group_id_not_found} ->
@@ -501,6 +507,9 @@ defmodule Grada.Admin do
               end
 
             {:cont, {:ok, lags}}
+
+          {:error, :topic_not_found} ->
+            {:cont, {:ok, acc}}
 
           {:error, error} ->
             {:halt, {:error, {topic, error}}}
@@ -638,7 +647,13 @@ defmodule Grada.Admin do
           {:ok, %{{Grada.topic(), Grada.partition()} => :ok | {atom, String.t()}}}
           | {:error, term}
   def elect_leaders(service_id, election_type \\ :preferred, partitions \\ nil) do
-    type = if election_type == :unclean, do: 1, else: 0
+    type =
+      case election_type do
+        :preferred -> 0
+        :unclean -> 1
+        other -> raise ArgumentError, "invalid election_type: #{inspect(other)}"
+      end
+
     req = req_elect_leaders(election_type: type, topics: by_topic(partitions))
 
     case request(service_id, nil, req) do

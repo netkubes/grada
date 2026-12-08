@@ -1,5 +1,76 @@
 # Changelog
 
+## 0.2.3
+
+### Bug fixes
+
+- **Sender / Producer**:
+  - `Grada.Sender` drains `:batch` and `:cancel` casts in mailbox order
+    (capped per turn), preventing a `:batch` after leader bounce from
+    overtaking `:cancel` and stalling the partition producer.
+  - `Grada.Producer` drains any open batch before stopping on `stop_all/1`
+    or `stop/2`; `send/4` and `send_sync/4` return
+    `{:error, :topic_not_found}` instead of raising `ArithmeticError` on
+    cached topics with 0 partitions; request sizing accounts for batch and
+    Produce framing overhead against `max_request_size`.
+  - Fixed a cancellation race in blocked `send/4` (`:record_when_room` /
+    `wake_waiting/1`), bounded `state.cancels` with expiry, reset
+    `producer: {-1, -1}` on `:invalid_producer_epoch` / `:producer_fenced`
+    from `InitProducerId`, used monotonic batch creation time for
+    `latency_ms`, and added `:invalid_message` and
+    `:throttling_quota_exceeded` to retriable produce errors.
+- **Compression & CRC32-C**:
+  - `Grada.Compression.decompress(:zstd, ...)` validates RFC 8878 frame
+    boundaries before streaming fallback, rejecting empty/truncated/corrupt
+    zstd frames instead of returning `{:ok, <<>>}` or partial bytes, and
+    decompresses concatenated frames.
+  - `Grada.Application` probes `:crc32cer.nif/1` at startup so an unloadable
+    NIF cleanly falls back to the pure-Elixir CRC32-C implementation.
+- **Consumer, Fetcher & Consumer Groups**:
+  - `Grada.Consumer` with `start_at: :committed` queries offsets for its own
+    partition only (O(1) per partition instead of O(P²) across all
+    partitions), rejects `leader: -1` without leaking a fetcher, and applies
+    `auto_offset_reset` consistently for out-of-range offsets.
+  - `Grada.Fetcher` schedules a room check when blocked on shared
+    `fetch_max_bytes` so another broker releasing bytes cannot starve it.
+  - `Grada.Groups` invalidates the cached coordinator on Kafka-level
+    `:not_coordinator_for_group` / `:group_coordinator_not_available`
+    replies as well as transport errors (fixing `Grada.Admin` group calls,
+    `LeaveGroup`, and offset commits).
+  - `Grada.Group.Coordinator` preserves KIP-394 assigned `member_id` across
+    transient errors, separates `owned_generation` from uncompleted
+    `JoinGroup` generations for `cooperative-sticky`, cancels stale
+    `:stabilize` timers, leaves/revokes on `:max_poll_interval_exceeded`, and
+    preserves metadata watching on static leader `skip_assignment`.
+  - `Grada.Group.Consumer` derives worker stop timeout from
+    `rebalance_timeout_ms`, respects paused consumers on worker exit, and
+    initializes progress atomics on worker restart.
+- **Connections, Service, TLS, SASL & Admin**:
+  - TCP/TLS connect and SASL handshake run outside `Grada.ConnectionSup`
+    `init/1`, preventing a blackholed broker from blocking new connections
+    to healthy brokers; idle timeouts reset on send (`acks: 0`) and never
+    close sockets with in-flight requests; SASL session expiry drains
+    in-flight requests; any-broker requests fail over across brokers;
+    `Grada.Service` avoids a startup race that could skip `ApiVersions` and
+    periodic metadata refresh, and parses IPv6 bootstrap addresses.
+  - TLS omits SNI for IP literals (RFC 6066) and reads OS CAs lazily;
+    `Grada.Config` preserves raw Erlang `socket_opts` without map
+    conversion; SASL OAUTHBEARER handles RFC 7628 error challenges; SCRAM
+    uses constant-time signature checks (`:crypto.hash_equals/2`) and
+    validates nonces, extensions, base64, and iteration bounds.
+  - Eliminated O(N) metadata refreshes when passing `use_cache: false` to
+    offset/fetch helpers; `Grada.Admin` validates `elect_leaders/3`, skips
+    deleted topics in `list_consumer_group_lag/2`, clears deleted group
+    coordinators, and reports fresh coordinator IDs in `describe_group`.
+
+### Documentation
+
+- Updated `README.md`, `guides/introduction.md`, and `guides/quick-start.md`
+  with the four design pillars, a benchmark summary table, and local broker
+  setup; updated `crc32cer` to `~> 1.1`; fixed stale notes in
+  `guides/limitations.md`, `guides/producing.md`,
+  `guides/offsets-and-groups.md`, and `guides/testing/test-suite.md`.
+
 ## 0.2.2
 
 - A client asks the brokers' API versions before it is ready, as Java does

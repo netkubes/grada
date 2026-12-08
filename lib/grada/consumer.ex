@@ -297,6 +297,7 @@ defmodule Grada.Consumer do
     config = Grada.Config.get_config(service_id)
 
     start_at = Keyword.get(opts, :start_at, :latest)
+    default_reset = if start_at == :earliest, do: :earliest, else: :latest
 
     state = %Consumer{
       service_id: service_id,
@@ -306,7 +307,7 @@ defmodule Grada.Consumer do
         Code.ensure_loaded?(service_id) and function_exported?(service_id, :handle_records, 3),
       store_group: Keyword.get(opts, :group_id, config.group_id),
       start_at: start_at,
-      auto_offset_reset: Keyword.get(opts, :auto_offset_reset, :latest),
+      auto_offset_reset: Keyword.get(opts, :auto_offset_reset, default_reset),
       # set by Grada.Group.Consumer; -1 / "" for manually assigned partitions
       generation_id: Keyword.get(opts, :generation_id, -1),
       member_id: Keyword.get(opts, :member_id, ""),
@@ -501,16 +502,23 @@ defmodule Grada.Consumer do
        ) do
     case Grada.describe_topic(service_id, topic, use_cache: use_cache) do
       {:ok, %{partitions: %{^partition => %{leader: leader} = meta}}}
-      when leader == state.broker_id ->
+      when is_integer(leader) and leader >= 0 and leader == state.broker_id ->
         {:ok, %{state | leader_epoch: Map.get(meta, :leader_epoch, -1)}}
 
-      {:ok, %{partitions: %{^partition => %{leader: leader} = meta}}} ->
+      {:ok, %{partitions: %{^partition => %{leader: leader} = meta}}}
+      when is_integer(leader) and leader >= 0 ->
         # a new leader: the next fetch goes to its fetcher
         epoch = Map.get(meta, :leader_epoch, -1)
         {:ok, %{close_fetcher(state) | broker_id: leader, leader_epoch: epoch}}
 
-      _ ->
+      {:ok, %{partitions: %{^partition => _}}} ->
+        {:error, :leader_not_available}
+
+      {:ok, _} ->
         {:error, :topic_not_found}
+
+      {:error, error} ->
+        {:error, error}
     end
   end
 
@@ -528,23 +536,18 @@ defmodule Grada.Consumer do
 
         {:ok, %{state | next_offset: offset}}
 
-      {:ok, {first, _next, stored_next}} when is_integer(stored_next) and stored_next < first ->
+      {:ok, {first, next, stored_next}}
+      when is_integer(stored_next) and (stored_next < first or stored_next > next) ->
+        {name, offset} =
+          if state.auto_offset_reset == :earliest, do: {"FIRST", first}, else: {"NEXT", next}
+
         Logger.warning(
           msg <>
-            "stored offset #{stored_next} is lower than first offset #{first}. " <>
-            "Switching to first"
+            "stored offset #{stored_next} is out of range [#{first}, #{next}]. " <>
+            "Switching to #{name} offset: #{offset}"
         )
 
-        {:ok, %{state | next_offset: first}}
-
-      {:ok, {_first, next, stored_next}} when is_integer(stored_next) and stored_next > next ->
-        Logger.warning(
-          msg <>
-            "stored offset #{stored_next} is greater than next offset #{next}. " <>
-            "Switching to last"
-        )
-
-        {:ok, %{state | next_offset: next}}
+        {:ok, %{state | next_offset: offset}}
 
       {:ok, {_first, _next, stored_next}} when is_integer(stored_next) ->
         Logger.info(msg <> "at STORED offset: #{stored_next})")
@@ -591,20 +594,22 @@ defmodule Grada.Consumer do
     end
   end
 
-  ## @private
+  # Log bounds and committed offset of this partition only (O(1) per partition)
   defp find_offsets(%Consumer{} = state) do
     %Consumer{service_id: service_id, store_group: group, topic: topic, partition: partition} =
       state
 
-    case Grada.get_stored_offsets(service_id, topic, group) do
-      {:ok, %{^partition => %{first: first, next: next, stored_next: stored_next}}} ->
-        {:ok, {first, next, stored_next}}
+    with {:ok, {first, next}} <- find_log_offsets(state),
+         {:ok, stored_next} <- fetch_stored_offset(service_id, group, topic, partition) do
+      {:ok, {first, next, stored_next}}
+    end
+  end
 
-      {:ok, _} ->
-        {:error, :partition_not_found}
-
-      {:error, error} ->
-        {:error, error}
+  defp fetch_stored_offset(service_id, group, topic, partition) do
+    case Grada.Groups.offset_fetch(service_id, group, topic, partition) do
+      {:ok, :no_offset} -> {:ok, nil}
+      {:ok, _meta, offset} -> {:ok, offset}
+      {:error, error} -> {:error, error}
     end
   end
 
@@ -852,10 +857,15 @@ defmodule Grada.Consumer do
   defp recover_offset_out_of_range(%Consumer{} = state, offset) do
     %Consumer{service_id: service_id, topic: topic, partition: partition} = state
 
-    # An offset start position would be out of range again: as Java's
-    # auto.offset.reset, the consumer goes to the first or the next offset
-    start_at =
-      if is_integer(state.start_at), do: state.auto_offset_reset, else: state.start_at
+    # Refresh metadata first in case a leader failover/truncation caused the error
+    state =
+      case resolve_leader(state, false) do
+        {:ok, state} -> state
+        _ -> state
+      end
+
+    # As Java's auto.offset.reset, an out-of-range offset resets to :earliest or :latest
+    start_at = state.auto_offset_reset
 
     Logger.warning(
       "#{service_id} #{topic}:#{partition} offset #{offset} out of range; " <>

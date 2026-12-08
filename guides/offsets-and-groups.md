@@ -96,7 +96,7 @@ commit.
 
 ## Group membership
 
-Membership with rebalances, similar to brod's `group_consumer_v2`:
+Membership with rebalances, similar to brod's `brod_group_subscriber_v2`:
 
 | Module | Role |
 |---|---|

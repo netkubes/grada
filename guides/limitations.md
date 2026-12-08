@@ -26,10 +26,11 @@ production use.
 
 Connections, producers, and consumers use `restart: :temporary`. After a
 crash they are **not** restarted by the supervisor. Producers come back on
-the next produce; consumers of the `assign` config on the next metadata
-refresh (up to `metadata_max_age_ms`), a group member's on its next
-rebalance, and those of `Grada.Consumer.start/4` not at all. Plan for
-that lag, or restart the service.
+the next produce; consumers of `subscribe/3` are monitored and restarted
+automatically by `Grada.Group.Consumer` while their partition stays
+assigned; consumers of the `assign` config come back on the next metadata
+refresh (up to `metadata_max_age_ms`), and those of
+`Grada.Consumer.start/4` not at all.
 
 ### Leadership recovery
 
@@ -43,14 +44,6 @@ For automatic partition assignment across instances, use
 `subscribe/3` (range by default, as Java; cooperative-sticky available).
 The `assign` config leaves it to you: each instance lists its own
 partitions (`partitions: [0, 1]` on one, `partitions: [2, 3]` on another).
-
-### Committed offset outside the log
-
-A committed offset below the log start, or past its end, is clamped to
-that end. With `auto_offset_reset: :latest` (the default), a group whose
-committed offset was deleted by retention reads again from the first
-offset still kept. Java applies `auto.offset.reset` and, with `latest`,
-skips to the end.
 
 ### Rebalance timeout
 

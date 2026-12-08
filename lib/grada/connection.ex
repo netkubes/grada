@@ -111,12 +111,8 @@ defmodule Grada.Connection do
         case Grada.Service.get_brokers(service_id) do
           {:ok, broker_info} ->
             case Enum.shuffle(Map.values(broker_info)) do
-              [%{host: host, port: port} | _] ->
-                conn = Map.merge(conn, %{host: host, port: port})
-                send_request(service_id, conn, request, tries)
-
-              [] ->
-                {:error, :no_brokers_found}
+              [] -> {:error, :no_brokers_found}
+              brokers -> send_request_any(service_id, brokers, conn, request, tries, nil)
             end
 
           {:error, error} ->
@@ -128,6 +124,32 @@ defmodule Grada.Connection do
   defp send_request(service_id, _conn, _request, _tries) do
     Logger.warning("GRADA #{service_id} request failed (too many retries)")
     {:error, :no_brokers_found}
+  end
+
+  defp send_request_any(_service_id, [], _conn, _request, _tries, last_error),
+    do: {:error, last_error || :no_brokers_found}
+
+  defp send_request_any(service_id, [%{host: host, port: port} | rest], conn, request, tries, _) do
+    broker_conn = Map.merge(conn, %{host: host, port: port})
+
+    case send_request_host(service_id, host, broker_conn, request, 1) do
+      {:ok, _} = ok ->
+        ok
+
+      {:error, error} when rest != [] ->
+        if error in [:process_not_found, :no_brokers_found, :broker_not_found] or
+             Grada.Util.transport_error?(error) do
+          send_request_any(service_id, rest, conn, request, tries, error)
+        else
+          {:error, error}
+        end
+
+      {:error, :process_not_found} when tries > 1 ->
+        send_request(service_id, conn, request, tries - 1)
+
+      {:error, error} ->
+        {:error, error}
+    end
   end
 
   defp send_request_host(service_id, host, conn, request, tries) do
@@ -264,28 +286,43 @@ defmodule Grada.Connection do
   end
 
   defp try_connect_ips([ip | rest], service_id, host, port, group, _last_error) do
-    spec = %{
-      id: {host, port, group},
-      start: {__MODULE__, :start_link, [service_id, ip, host, port, group]},
-      restart: :temporary,
-      shutdown: 5000,
-      type: :worker,
-      modules: [__MODULE__]
-    }
+    case connect_socket(service_id, ip, host, port, group) do
+      {:ok, mod, socket, session_lifetime} ->
+        spec = %{
+          id: {host, port, group},
+          start:
+            {__MODULE__, :start_link,
+             [service_id, ip, host, port, group, mod, socket, session_lifetime]},
+          restart: :temporary,
+          shutdown: 5000,
+          type: :worker,
+          modules: [__MODULE__]
+        }
 
-    case Grada.ConnectionSup.add_child(service_id, spec) do
-      {:ok, pid} ->
-        {:ok, pid}
+        case Grada.ConnectionSup.add_child(service_id, spec) do
+          {:ok, pid} ->
+            case transfer_socket(mod, socket, pid) do
+              :ok ->
+                {:ok, pid}
 
-      {:error, {:already_started, pid}} ->
-        {:ok, pid}
+              {:error, error} ->
+                close_socket(mod, socket)
+                stop(pid)
+                try_connect_ips(rest, service_id, host, port, group, error)
+            end
 
-      {:error, {error, _}} ->
-        Logger.debug(
-          "Error connecting to #{host}:#{port} (#{inspect(ip)}): #{inspect(error)}; trying next"
-        )
+          {:error, {:already_started, pid}} ->
+            close_socket(mod, socket)
+            {:ok, pid}
 
-        try_connect_ips(rest, service_id, host, port, group, error)
+          {:error, error} ->
+            close_socket(mod, socket)
+
+            reason =
+              if is_tuple(error) and tuple_size(error) == 2, do: elem(error, 0), else: error
+
+            try_connect_ips(rest, service_id, host, port, group, reason)
+        end
 
       {:error, error} ->
         Logger.debug(
@@ -296,13 +333,66 @@ defmodule Grada.Connection do
     end
   end
 
+  defp connect_socket(service_id, ip, host, port, group) do
+    config = Grada.Config.get_config(service_id)
+    protocol = Map.fetch!(config, :security_protocol)
+
+    socket_opts =
+      case Map.fetch!(config, :socket_opts) do
+        list when is_list(list) -> list
+        map when is_map(map) -> Map.to_list(map)
+      end
+
+    connect_timeout = Map.fetch!(config, :socket_connection_setup_timeout_ms)
+    started = System.monotonic_time()
+    connected = &connect_event(service_id, {host, port}, group, started, &1)
+
+    with {:ok, mod, socket} <-
+           do_connect(protocol, ip, port, connect_timeout, socket_opts, host, config),
+         {:ok, session_lifetime} <- authenticate(mod, socket, config) do
+      connected.(:ok)
+      {:ok, mod, socket, session_lifetime}
+    else
+      {:error, error} ->
+        connected.({:error, error})
+        {:error, error}
+    end
+  end
+
+  defp transfer_socket(mod, socket, pid) do
+    with :ok <- controlling_process(mod, socket, pid),
+         :ok <- Grada.Util.safe_call(pid, :grada_activate, 5_000) do
+      :ok
+    else
+      :process_not_found -> {:error, :closed}
+      {:error, error} -> {:error, error}
+    end
+  end
+
+  defp controlling_process(:inet, socket, pid), do: :gen_tcp.controlling_process(socket, pid)
+  defp controlling_process(:ssl, socket, pid), do: :ssl.controlling_process(socket, pid)
+
+  defp close_socket(:inet, socket), do: :gen_tcp.close(socket)
+  defp close_socket(:ssl, socket), do: :ssl.close(socket)
+
   @doc false
-  def start_link(service_id, ip, host, port, group),
-    do: GenServer.start_link(__MODULE__, [service_id, ip, host, port, group], [])
+  def start_link(service_id, ip, host, port, group, mod, socket, session_lifetime),
+    do:
+      GenServer.start_link(
+        __MODULE__,
+        [service_id, ip, host, port, group, mod, socket, session_lifetime],
+        []
+      )
 
   @doc false
   @spec stop(pid) :: :ok
-  def stop(pid), do: GenServer.cast(pid, :grada_stop)
+  def stop(pid) do
+    try do
+      GenServer.stop(pid, :normal, 1_000)
+    catch
+      :exit, _ -> GenServer.cast(pid, :grada_stop)
+    end
+  end
 
   @doc false
   def get_all(),
@@ -348,7 +438,8 @@ defmodule Grada.Connection do
             socket_mod: atom,
             socket: term,
             tid: integer,
-            timer: reference,
+            timer: reference | nil,
+            expiring?: boolean,
             trans: %{
               tid => trans
             }
@@ -364,62 +455,39 @@ defmodule Grada.Connection do
     socket: nil,
     tid: nil,
     timer: nil,
+    expiring?: false,
     trans: nil
   )
 
   @impl true
-  def init([service_id, ip, host, port, group]) do
+  def init([service_id, ip, host, port, group, mod, socket, session_lifetime]) do
     config = Grada.Config.get_config(service_id)
-    protocol = Map.fetch!(config, :security_protocol)
-
-    socket_opts =
-      case Map.fetch!(config, :socket_opts) do
-        list when is_list(list) -> list
-        map when is_map(map) -> Map.to_list(map)
-      end
-
-    connect_timeout = Map.fetch!(config, :socket_connection_setup_timeout_ms)
     connection_idle = Map.fetch!(config, :connections_max_idle_ms)
-    started = System.monotonic_time()
-    connected = &connect_event(service_id, {host, port}, group, started, &1)
 
-    with {:ok, mod, socket} <-
-           do_connect(protocol, ip, port, connect_timeout, socket_opts, host, config),
-         {:ok, session_lifetime} <- authenticate(mod, socket, config) do
-      connected.(:ok)
+    # A SASL session the broker limits: drain and close the connection before
+    # it ends (its users connect and authenticate again)
+    if session_lifetime > 0,
+      do: Process.send_after(self(), :grada_session_expiring, div(session_lifetime * 9, 10))
 
-      # A SASL session the broker limits: close the connection before it
-      # ends (its users connect and authenticate again)
-      if session_lifetime > 0,
-        do: Process.send_after(self(), :grada_session_expiring, div(session_lifetime * 9, 10))
-
-      Grada.Util.cache_store({__MODULE__, service_id, {host, port}, group})
-      Grada.Util.cache_store(__MODULE__, {service_id, {host, port}, group})
-      mod.setopts(socket, active: :once)
-
-      state =
-        state(
-          service_id: service_id,
-          address: {host, port},
-          group: group,
-          idle_time: connection_idle,
-          socket_mod: mod,
-          socket: socket,
-          tid: :erlang.phash2(self()),
-          timer: nil,
-          trans: %{}
-        )
-
-      Logger.debug(
-        "Started new connection to #{host} (#{inspect(ip)}) (#{connection_idle}) (#{inspect(group)})"
+    state =
+      state(
+        service_id: service_id,
+        address: {host, port},
+        group: group,
+        idle_time: connection_idle,
+        socket_mod: mod,
+        socket: socket,
+        tid: :erlang.phash2(self()),
+        timer: nil,
+        expiring?: false,
+        trans: %{}
       )
 
-      {:ok, restart_timer(state)}
-    else
-      {:error, error} ->
-        connected.({:error, error})
-        {:stop, error}
-    end
+    Logger.debug(
+      "Started new connection to #{host} (#{inspect(ip)}) (#{connection_idle}) (#{inspect(group)})"
+    )
+
+    {:ok, restart_timer(state)}
   end
 
   defp connect_event(service_id, address, group, started, result) do
@@ -450,13 +518,39 @@ defmodule Grada.Connection do
   end
 
   @impl true
+  def handle_call(
+        :grada_activate,
+        _from,
+        state(
+          service_id: service_id,
+          address: address,
+          group: group,
+          socket_mod: mod,
+          socket: socket
+        ) = state
+      ) do
+    case mod.setopts(socket, active: :once) do
+      :ok ->
+        Grada.Util.cache_store({__MODULE__, service_id, address, group})
+        Grada.Util.cache_store(__MODULE__, {service_id, address, group})
+        {:reply, :ok, state}
+
+      {:error, error} ->
+        {:stop, {:shutdown, error}, {:error, error}, state}
+    end
+  end
+
   def handle_call({:grada_send_req, request, timeout}, from, state) do
     case do_send_request(request, from, timeout, true, state) do
       {:ok, state} ->
         {:noreply, state}
 
       {{:error, error}, state} ->
-        {:stop, error, {:error, error}, state}
+        if Grada.Util.transport_error?(error) do
+          {:stop, {:shutdown, error}, {:error, :process_not_found}, state}
+        else
+          {:stop, {:shutdown, error}, {:error, error}, state}
+        end
     end
   end
 
@@ -480,7 +574,7 @@ defmodule Grada.Connection do
   def handle_info({:tcp, socket, data}, state(socket: socket) = state) do
     :inet.setopts(socket, active: :once)
     state = parse(data, state)
-    {:noreply, restart_timer(state)}
+    maybe_stop_expiring(restart_timer(state))
   end
 
   def handle_info({:tcp_closed, socket}, state(socket: socket) = state) do
@@ -496,7 +590,7 @@ defmodule Grada.Connection do
   def handle_info({:ssl, socket, data}, state(socket: socket) = state) do
     :ssl.setopts(socket, active: :once)
     state = parse(data, state)
-    {:noreply, restart_timer(state)}
+    maybe_stop_expiring(restart_timer(state))
   end
 
   def handle_info({:ssl_closed, socket}, state(socket: socket) = state) do
@@ -515,7 +609,7 @@ defmodule Grada.Connection do
         Logger.warning("COMMAND TIMEOUT!: #{inspect(cmd)}")
         request_event(cmd, 0, {:error, :timeout}, state)
         if from, do: reply(from, {:error, :timeout})
-        {:noreply, state}
+        maybe_stop_expiring(state)
 
       :not_found ->
         # The reply arrived and removed the op, but the timeout message was
@@ -524,14 +618,28 @@ defmodule Grada.Connection do
     end
   end
 
-  def handle_info(:grada_session_expiring, state) do
-    Logger.debug("SASL session expiring, connection closed")
-    {:stop, {:shutdown, :session_expiring}, state}
+  def handle_info(
+        :grada_session_expiring,
+        state(service_id: service_id, address: address, group: group, trans: trans) = state
+      ) do
+    Grada.Util.cache_remove({__MODULE__, service_id, address, group})
+
+    if map_size(trans) == 0 do
+      Logger.debug("SASL session expiring, connection closed")
+      {:stop, {:shutdown, :session_expiring}, state}
+    else
+      Logger.debug("SASL session expiring, draining #{map_size(trans)} in-flight requests")
+      {:noreply, state(state, expiring?: true)}
+    end
   end
 
-  def handle_info(:grada_idle_timeout, state(group: group) = state) do
-    Logger.debug("Idle connection stopped (#{inspect(group)})")
-    {:stop, {:shutdown, :idle}, state}
+  def handle_info(:grada_idle_timeout, state(group: group, trans: trans) = state) do
+    if map_size(trans) == 0 do
+      Logger.debug("Idle connection stopped (#{inspect(group)})")
+      {:stop, {:shutdown, :idle}, state}
+    else
+      {:noreply, restart_timer(state)}
+    end
   end
 
   def handle_info(msg, state) do
@@ -584,37 +692,52 @@ defmodule Grada.Connection do
           [secure_renegotiate: true, verify: :verify_none]
 
         _ ->
-          [
+          opts = [
             secure_renegotiate: true,
             verify: :verify_peer,
-            cacerts: :public_key.cacerts_get(),
             depth: 10,
             customize_hostname_check: [
               match_fun: :public_key.pkix_verify_hostname_match_fun(:https)
             ]
           ]
-          |> maybe_put_sni(host)
-      end
 
-    # User socket_opts override defaults (e.g. verify_none). A CA given as
-    # cacertfile replaces the OS store: ssl ignores cacertfile when cacerts is set
-    defaults =
-      if Keyword.has_key?(user_opts, :cacertfile),
-        do: Keyword.delete(defaults, :cacerts),
-        else: defaults
+          # Only read the OS CA store when the caller didn't provide cacertfile/cacerts
+          # or disable verification (minimal containers may have no OS CA bundle)
+          opts =
+            if Keyword.has_key?(user_opts, :cacertfile) or Keyword.has_key?(user_opts, :cacerts) or
+                 Keyword.get(user_opts, :verify) == :verify_none do
+              opts
+            else
+              Keyword.put(opts, :cacerts, :public_key.cacerts_get())
+            end
+
+          maybe_put_sni(opts, host)
+      end
 
     Keyword.merge(defaults, user_opts) ++ socket_opts()
   end
 
+  # RFC 6066 §3: SNI must carry a DNS hostname, never a literal IP address
   defp maybe_put_sni(opts, host) when is_binary(host) and host != "" do
-    Keyword.put(opts, :server_name_indication, String.to_charlist(host))
+    maybe_put_sni(opts, String.to_charlist(host))
   end
 
   defp maybe_put_sni(opts, host) when is_list(host) and host != [] do
-    Keyword.put(opts, :server_name_indication, host)
+    case :inet.parse_address(host) do
+      {:ok, _ip} -> opts
+      {:error, _} -> Keyword.put(opts, :server_name_indication, host)
+    end
   end
 
   defp maybe_put_sni(opts, _), do: opts
+
+  defp maybe_stop_expiring(state(expiring?: true, trans: trans) = state)
+       when map_size(trans) == 0 do
+    Logger.debug("SASL session expiring, drained connection closed")
+    {:stop, {:shutdown, :session_expiring}, state}
+  end
+
+  defp maybe_stop_expiring(state), do: {:noreply, state}
 
   defp restart_timer(state(timer: timer, idle_time: time) = state) do
     if is_reference(timer), do: Process.cancel_timer(timer)
@@ -629,11 +752,12 @@ defmodule Grada.Connection do
 
     case mod.send(socket, iodata) do
       :ok when response? ->
-        {:ok, insert_op(tid, elem(request, 0), api_key, api_vsn, from, timeout, state)}
+        state = insert_op(tid, elem(request, 0), api_key, api_vsn, from, timeout, state)
+        {:ok, restart_timer(state)}
 
       :ok ->
         reply(from, {:ok, :no_ack})
-        {:ok, state}
+        {:ok, restart_timer(state)}
 
       {:error, error} ->
         {{:error, error}, state}
@@ -691,6 +815,8 @@ defmodule Grada.Connection do
         state
     end
   end
+
+  defp parse(_short, state), do: state
 
   # Every request answered or timed out, with its API (Java's per-node
   # request-latency and response sizes)

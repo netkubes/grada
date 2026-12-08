@@ -54,6 +54,8 @@ defmodule Grada.Sasl do
 
   def authenticate(_mod, _socket, _config), do: {:ok, 0}
 
+  @max_scram_iterations 1_000_000
+
   defp mechanism("PLAIN", config, exchange) do
     %{sasl_username: user, sasl_password: password} = credentials(config)
     authenticate_bytes(<<0, user::binary, 0, password::binary>>, exchange)
@@ -63,15 +65,38 @@ defmodule Grada.Sasl do
   defp mechanism("SCRAM-SHA-512", config, exchange), do: scram(:sha512, config, exchange)
 
   defp mechanism("OAUTHBEARER", config, exchange) do
-    {mod, fun, args} = Map.fetch!(config, :sasl_oauthbearer_token)
+    case Map.get(config, :sasl_oauthbearer_token) do
+      {mod, fun, args} when is_atom(mod) and is_atom(fun) and is_list(args) ->
+        case apply(mod, fun, args) do
+          {:ok, token} -> oauthbearer_exchange(token, exchange)
+          {:error, reason} -> {:error, {:sasl_oauthbearer_token, reason}}
+        end
 
-    case apply(mod, fun, args) do
-      {:ok, token} -> authenticate_bytes("n,,\x01auth=Bearer #{token}\x01\x01", exchange)
-      {:error, reason} -> {:error, {:sasl_oauthbearer_token, reason}}
+      other ->
+        raise ArgumentError,
+              "SASL OAUTHBEARER needs sasl_oauthbearer_token: {mod, fun, args}, got: #{inspect(other)}"
     end
   end
 
   defp mechanism(other, _config, _exchange), do: {:error, {:unsupported_sasl_mechanism, other}}
+
+  # RFC 7628 §3.2.2: non-empty auth_bytes on the first reply is an error
+  # challenge; send 0x01 to finish the exchange and surface the failure
+  defp oauthbearer_exchange(token, exchange) do
+    case send_bytes("n,,\x01auth=Bearer #{token}\x01\x01", exchange) do
+      {:ok, %{auth_bytes: <<>>, session_lifetime_ms: lifetime}} ->
+        {:ok, lifetime}
+
+      {:ok, %{auth_bytes: challenge}} ->
+        case send_bytes(<<1>>, exchange) do
+          {:error, error} -> {:error, error}
+          _ -> {:error, {:sasl_authentication_failed, challenge}}
+        end
+
+      {:error, error} ->
+        {:error, error}
+    end
+  end
 
   defp scram(digest, config, exchange) do
     %{sasl_username: user, sasl_password: password} = credentials(config)
@@ -99,14 +124,24 @@ defmodule Grada.Sasl do
   def scram_final(digest, password, %{bare: bare, nonce: nonce}, server_first) do
     attrs = scram_attrs(server_first)
 
-    with %{"r" => server_nonce, "s" => salt, "i" => iterations} <- attrs,
-         true <- String.starts_with?(server_nonce, nonce) || {:error, :sasl_scram_nonce} do
+    with :ok <-
+           if(Map.has_key?(attrs, "m"),
+             do: {:error, {:sasl_scram_unsupported_extension, attrs["m"]}},
+             else: :ok
+           ),
+         %{"r" => server_nonce, "s" => salt_b64, "i" => iter_str} <- attrs,
+         true <-
+           (String.starts_with?(server_nonce, nonce) and
+              byte_size(server_nonce) > byte_size(nonce)) || {:error, :sasl_scram_nonce},
+         {:ok, salt} <- Base.decode64(salt_b64),
+         {iterations, ""} when iterations >= 1 and iterations <= @max_scram_iterations <-
+           Integer.parse(iter_str) do
       salted =
         :crypto.pbkdf2_hmac(
           digest,
           password,
-          Base.decode64!(salt),
-          String.to_integer(iterations),
+          salt,
+          iterations,
           hash_size(digest)
         )
 
@@ -129,9 +164,16 @@ defmodule Grada.Sasl do
   def scram_verify(server_final, server_signature) do
     case scram_attrs(server_final) do
       %{"v" => v} ->
-        if Base.decode64!(v) == server_signature,
-          do: :ok,
-          else: {:error, :sasl_scram_server_signature}
+        case Base.decode64(v) do
+          {:ok, decoded}
+          when byte_size(decoded) == byte_size(server_signature) ->
+            if :crypto.hash_equals(decoded, server_signature),
+              do: :ok,
+              else: {:error, :sasl_scram_server_signature}
+
+          _ ->
+            {:error, :sasl_scram_server_signature}
+        end
 
       %{"e" => error} ->
         {:error, {:sasl_authentication_failed, error}}

@@ -503,8 +503,14 @@ defmodule Grada do
   @doc false
   def get_topic_leader(service_id, topic, partition, opts \\ []) do
     case get_topic_leaders(service_id, topic, opts) do
-      {:ok, leaders} ->
-        {:ok, Map.get(leaders, partition)}
+      {:ok, %{^partition => leader}} when is_integer(leader) and leader >= 0 ->
+        {:ok, leader}
+
+      {:ok, %{^partition => _}} ->
+        {:error, :leader_not_available}
+
+      {:ok, _leaders} ->
+        {:error, :partition_not_found}
 
       {:error, error} ->
         {:error, error}
@@ -566,8 +572,10 @@ defmodule Grada do
 
   defp offsets_for(service_id, topic, pos, opts) do
     with {:ok, partitions} <- partitions_for(service_id, topic, opts) do
+      cached_opts = Keyword.put(opts, :use_cache, true)
+
       Enum.reduce_while(partitions, {:ok, %{}}, fn partition, {:ok, acc} ->
-        case get_offset(service_id, topic, partition, pos, opts) do
+        case get_offset(service_id, topic, partition, pos, cached_opts) do
           {:ok, offset} -> {:cont, {:ok, Map.put(acc, partition, offset)}}
           {:error, error} -> {:halt, {:error, error}}
         end
@@ -647,12 +655,21 @@ defmodule Grada do
   def get_offsets(service_id, topic, opts \\ []) do
     case get_partitions(service_id, topic, opts) do
       {:ok, partitions} ->
-        do_get_offsets(partitions - 1, service_id, topic, opts, %{})
+        do_get_offsets(
+          partitions - 1,
+          service_id,
+          topic,
+          Keyword.put(opts, :use_cache, true),
+          %{}
+        )
 
       {:error, error} ->
         {:error, error}
     end
   end
+
+  defp do_get_offsets(partition, _service_id, _topic, _opts, acc) when partition < 0,
+    do: {:ok, acc}
 
   defp do_get_offsets(partition, service_id, topic, opts, acc) do
     case get_offset(service_id, topic, partition, :first, opts) do
@@ -685,7 +702,15 @@ defmodule Grada do
     case get_topic_leaders(service_id, topic, opts) do
       {:ok, leaders} ->
         partitions = map_size(leaders)
-        get_stored_offsets(partitions - 1, service_id, group, topic, opts, %{})
+
+        get_stored_offsets(
+          partitions - 1,
+          service_id,
+          group,
+          topic,
+          Keyword.put(opts, :use_cache, true),
+          %{}
+        )
 
       {:error, error} ->
         {:error, error}
@@ -794,6 +819,9 @@ defmodule Grada do
           {:ok, %{^topic => %{^partition => %{messages: messages} = data}}} ->
             {:ok, fetch_remove_old(messages, offset), Map.get(data, :next_offset)}
 
+          {:ok, _} ->
+            {:error, :unexpected_response}
+
           {:error, error} ->
             {:error, error}
         end
@@ -850,7 +878,7 @@ defmodule Grada do
             topic,
             partition,
             next_offset,
-            opts,
+            Keyword.put(opts, :use_cache, true),
             acc,
             count,
             max_messages,
@@ -870,7 +898,7 @@ defmodule Grada do
             topic,
             partition,
             next_offset,
-            opts,
+            Keyword.put(opts, :use_cache, true),
             [msgs | acc],
             next_count,
             max_messages,
@@ -1147,6 +1175,12 @@ defmodule Grada do
 
         broker_id ->
           Map.put(conn, :broker_id, broker_id)
+      end
+
+    conn =
+      case Keyword.get(opts, :timeout) do
+        timeout when is_integer(timeout) and timeout > 0 -> Map.put(conn, :timeout, timeout)
+        _ -> conn
       end
 
     Grada.Connection.send_request(conn, request)

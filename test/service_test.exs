@@ -15,4 +15,22 @@ defmodule Grada.ServiceTest do
       assert Service.initial_retry_delay(100) == 30_000
     end
   end
+
+  describe "normalize_broker_list/1" do
+    test "parses host:port, host, bracketed IPv6, and bare IPv6 strings" do
+      assert Service.normalize_broker_list([
+               "kafka.local:9093",
+               "kafka.local",
+               "[::1]:9094",
+               "[::1]",
+               "::1"
+             ]) == [
+               %{host: "kafka.local", port: 9093},
+               %{host: "kafka.local", port: 9092},
+               %{host: "::1", port: 9094},
+               %{host: "::1", port: 9092},
+               %{host: "::1", port: 9092}
+             ]
+    end
+  end
 end

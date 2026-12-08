@@ -229,7 +229,7 @@ defmodule Grada.Requests do
 
   Record.defrecord(:req_metadata, topics: [])
 
-  ## Produce: request bodies are built by Grada.Producer (Grada.Encode.produce/5)
+  ## Produce: request bodies are built by Grada.Producer (Grada.Encode.produce_request/4)
 
   Record.defrecord(:req_topic, name: "", partitions: [])
 

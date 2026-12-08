@@ -8,16 +8,16 @@ it checks and how to run it.
 
 | Level | Where | Size | Needs | Runs in CI |
 |---|---|---|---|---|
-| [Unit](#unit-tests) | `test/*.exs` | 148 tests | nothing | yes |
+| [Unit](#unit-tests) | `test/*.exs` | 149 tests | nothing | yes |
 | [Property](#property-tests) | `test/property_test.exs` | 9 properties | nothing | yes |
 | [Golden: Java's bytes](#golden-tests-against-the-java-client) | `test/protocol_golden_test.exs` | 356 cases in 36 tests | nothing | yes |
-| [Fake broker](#fake-broker) | `test/fake_broker_test.exs` | 60 tests | nothing | yes |
+| [Fake broker](#fake-broker) | `test/fake_broker_test.exs` | 64 tests | nothing | yes |
 | [Docs](#docs) | `test/docs_test.exs`, `test/reference_docs_test.exs`, `test/guides_test.exs` | 11 tests, 6 doctests | nothing | yes |
 | [Integration](#integration-tests) | `test/integration/` | 61 tests | one broker | Kafka 3.8.1 and 4.1.1 |
 | [Examples](#examples) | `examples/*/test` | 2 projects | one broker | yes |
 | [Fault injection](fault-injection.md) | `test/cluster/` | 9 scenarios | 3 brokers + toxiproxy | no |
 | [Kafka system tests](kafka-system-tests.md) | `test/kafkatest/` | 21 tests | Kafka's ducktape | no |
-| [Benchmarks](../benchmarks.md) | `bench/` | 11 scenarios × 6 clients | 1 or 3 brokers | no |
+| [Benchmarks](../benchmarks.md) | `bench/` | 11 scenarios × 7 clients, and their parallel variants | 1 or 3 brokers | no |
 
 `mix test` runs every level that needs nothing, in about 15 seconds.
 `test/perf/` has produce and consume profiling probes against the fake

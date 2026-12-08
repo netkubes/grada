@@ -16,7 +16,7 @@ defmodule Grada.Fetcher do
   A consumer subscribes its partition at an offset (`fetch/6`). The fetcher
   then reads ahead by itself, from the offset after the last complete batch
   it delivered, up to `@credit` deliveries the consumer has not processed
-  yet; the consumer gives each one back with `ack/3` once processed. A
+  yet; the consumer gives each one back with `ack/4` once processed. A
   partition out of credit leaves the session until it has room again.
 
   As in Java, `fetch_max_bytes` bounds what the client holds: the fetchers of

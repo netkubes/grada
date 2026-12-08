@@ -7,22 +7,28 @@ and settings, on one broker and on a 3-broker cluster, on two machines.
 ## Summary
 
 * **Producing from one process**, as Java's `kafka-producer-perf-test`
-  does from one thread: Grada matches Java with small records (within 10 %
-  on one broker, ahead on three with `acks=all`), and is faster with 1 KB
-  records on one broker (1.7×) and with compression (1.5× to 3.3× with
-  lz4).
-* **Producing from several processes**: four Grada services against four
-  Java producers, Grada is ahead in 11 cases of 12, up to 2.7× with
-  1 000 partitions and 3.5× with lz4, with a twentieth of the memory.
-* **Consuming**: Grada is the fastest client with several partitions, 1.6×
-  to 10× Java, because each partition is decoded by its own process in
-  parallel, with about Java's CPU per record. Java consumes a single
-  partition on one broker faster.
+  does from one thread (reference machine): Grada matches Java with small
+  records (within 10 % on one broker, ahead on three with `acks=all`), and
+  is faster with 1 KB records on one broker (1.7×) and with compression
+  (1.5× to 3.3× with lz4).
+* **Producing from several processes** (M2 Max): four Grada services
+  against four Java producers, taking the faster of two Java runs, Grada is
+  ahead in 9 cases of 12, up to 2.6× with 1 000 partitions and 2.8× with
+  lz4, with a twentieth of the memory; Java is ahead with 1 KB on three
+  brokers (1.3×) and with one partition on one broker (7 %), and level
+  with `acks=all` on three brokers (2 %).
+* **Consuming**: on the reference machine Grada is the fastest client with
+  several partitions, 1.6× to 10× one Java consumer, because each
+  partition is decoded by its own process in parallel; it uses about 40 %
+  more CPU per record than Java. Java consumes a single partition on one
+  broker faster, and on the M2 Max kafka_ex is ahead with 1 KB on three
+  brokers, and 8 Java consumers in one group are 2× Grada with 1 000
+  partitions on three brokers.
 * **Against the BEAM clients**: brod is 1.8× to 35× slower producing and
   up to 33× slower consuming. kafka_ex produces close to Grada on one broker
   only because its driver opens a connection per partition; with the same
   parallelism Grada is 1.2× to 2.3× ahead.
-* **Memory**: Grada producing holds 130-430 MB against Java's 0.9-2 GB
+* **Memory**: Grada producing holds 130-520 MB against Java's 0.9-2.3 GB
   per producer.
 
 Where Java is still ahead, it is listed [below](#where-java-is-still-ahead).
@@ -31,28 +37,35 @@ Where Java is still ahead, it is listed [below](#where-java-is-still-ahead).
 
 * **Kafka** 3.8.1 (`apache/kafka:3.8.1`): one broker, or three with
   replication factor 3 (reached through toxiproxy, with no faults).
+* **Clients**: Java 3.8.1 (the broker image's), librdkafka 2.8.0 (the C
+  driver and `rdkafka-perf`), confluent-kafka 2.16.0 (with its bundled
+  librdkafka 2.16.0), Grada 0.2.1, brod 4.7.1, kafka_ex 1.2.0.
 * **Brokers and clients on separate CPUs**: brokers on 4, clients on the
   rest.
 * **Same settings for every producer**: `linger.ms=5`, `batch.size=16384`,
   the scenario's `acks` and compression, and the payload of Java's
   `kafka-producer-perf-test` (random A-Z, the same for every record).
-  Idempotence is on by default in Java and Grada, off in librdkafka.
-* **Producing**: every run writes to a fresh topic, long enough that the
-  JVM's warm-up does not weigh: 15 M records of 100 B (1 M with 1 000
-  partitions), or 3 M of 1 KB; Java's producer runs 15 s or more.
+  Idempotence is on by default in Java and Grada, off in librdkafka; it
+  needs `acks=all`, so Java and Grada use it only in that scenario.
+* **Producing**: every run writes to a fresh topic: 15 M records of 100 B
+  (1 M with 1 000 partitions), or 3 M of 1 KB. Java's producer takes about
+  12 s with 100 B on the reference machine; each Java run starts a new JVM,
+  so its warm-up weighs on the short runs (about 1.4 s with 1 000
+  partitions).
 * **Consuming**: every consumer reads the same topic per scenario, written
   once by Java's producer, so all read the same batches: 30 M records of
   100 B (15 M with 1 or 1 000 partitions), or 5 M of 1 KB. Each run uses a
   new consumer group.
 * **New topics** wait until every partition's leader answers ListOffsets, so
   no client starts on a topic that is still settling.
-* **Runs**: a warm-up run, then 5 measured runs (3 for the parallel
-  comparisons); the median is reported, with min and max in the full
-  reports.
+* **Runs**: a warm-up run, then 5 measured runs on the reference machine
+  (3 for the parallel comparisons, and on the M2 Max); the median is
+  reported, with min and max in the full reports.
 * **CPU and memory**: user + system CPU and peak RSS of the whole client
   process, startup included (`time`).
-* Clients that would take minutes per run produce fewer records (brod
-  2 M, kafka_ex 3 M).
+* Clients that would take minutes per run produce and consume fewer
+  records (brod 2 M, kafka_ex and `grada-sync` 3 M, confluent-kafka 5 M,
+  kafka-python 200 k).
 
 | Scenario | Records | Partitions | acks | Compression |
 |---|---|---:|---|---|
@@ -153,8 +166,8 @@ same throughput.
 ## Parallel producing
 
 Java's perf test sends from one thread, and the `grada` rows from one
-process. There the caller sets the pace: Grada's `send/4` costs about
-500 ns, so one process tops out near 2 M records/s on an M2 Max. Two things
+process. There the caller sets the pace: one process tops out near 2 M
+records/s on an M2 Max, about 500 ns per `send/4`. Two things
 lift it:
 
 * **More connections per broker** (`connections_per_broker`): a broker
@@ -186,19 +199,23 @@ single partition are slower than one: they contend for it.
 4 Grada services against 4 Java producers, each with a quarter of the
 records:
 
-| Scenario | 1 broker: java-x4 | **grada-x4** | 3 brokers: java-x4 | **grada-x4** |
-|---|---:|---:|---:|---:|
-| 100 B | 3 898 k | **4 573 k** | 1 632 k | **2 377 k** |
-| 1 KB | 476 k | **649 k** | **248 k** | 217 k |
-| 100 B, acks=all | 3 526 k | **4 593 k** | 1 155 k | **1 490 k** |
-| 1 KB, lz4 | 460 k | **1 632 k** | 209 k | **497 k** |
-| 100 B, 1 partition | **2 513 k** | 2 486 k | 933 k | **1 075 k** |
-| 100 B, 1 000 partitions | 657 k | **1 762 k** | 496 k | **1 279 k** |
-| CPU µs per record, 100 B | 1.68 | **1.47** | 3.08 | **1.96** |
-| peak RSS, 100 B | 5 255 MB | **251 MB** | 9 084 MB | **314 MB** |
+| Scenario | 1 broker: java-x4 | java-x4, earlier | grada-x4 | 3 brokers: java-x4 | java-x4, earlier | grada-x4 |
+|---|---:|---:|---:|---:|---:|---:|
+| 100 B | 3 898 k | 3 332 k | **4 573 k** | 1 632 k | 2 197 k | **2 377 k** |
+| 1 KB | 476 k | 610 k | **649 k** | 248 k | **291 k** | 217 k |
+| 100 B, acks=all | 3 526 k | 4 192 k | **4 593 k** | 1 155 k | **1 518 k** | 1 490 k |
+| 1 KB, lz4 | 460 k | 579 k | **1 632 k** | 209 k | 287 k | **497 k** |
+| 100 B, 1 partition | 2 513 k | **2 661 k** | 2 486 k | 933 k | 957 k | **1 075 k** |
+| 100 B, 1 000 partitions | 657 k | 1 059 k | **1 762 k** | 496 k | 352 k | **1 279 k** |
+| CPU µs per record, 100 B | 1.68 | | **1.47** | 3.08 | | **1.96** |
+| peak RSS, 100 B | 5 255 MB | | **251 MB** | 9 084 MB | | **314 MB** |
 
-java-x4's numbers moved by up to 20 % between runs on this machine (four
-JVMs share its cores); Grada's by less.
+Bold: the fastest of the three. "java-x4, earlier" is the same client an
+hour before, in the runs of the [M2 Max tables](#second-machine-m2-max);
+the two java-x4 runs differ by up to 60 % (four JVMs share the machine's
+cores), Grada's runs by less. In those earlier runs `grada-x8` (8 processes
+on one service) was behind java-x4 in 8 cases of 12: several services
+scale better than several processes on one.
 
 ## Second machine: M2 Max
 
@@ -225,10 +242,30 @@ step Java does not pay.
 
 ¹ 8 processes and 8 connections, against one for Java and Grada.
 
+## Several Java consumers
+
+Java's perf test consumes from one thread. `java-x8` runs up to 8 Java
+consumers in one group (every record over the slowest one's fetch time),
+against Grada's one service (records/s):
+
+| Consume | Reference, 1 broker: java-x8 | Grada | 3 brokers: java-x8 | Grada | M2 Max, 1 broker: java-x8 | Grada | 3 brokers: java-x8 | Grada |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 100 B | 1 159 k | **10 284 k** | 2 191 k | **6 019 k** | 1 624 k | **7 630 k** | 2 833 k | **6 900 k** |
+| 1 KB | 177 k | **2 974 k** | 374 k | **727 k** | 222 k | **2 185 k** | 279 k | **756 k** |
+| 1 KB, lz4 | 188 k | **1 929 k** | 296 k | **837 k** | 214 k | **2 103 k** | 282 k | **1 233 k** |
+| 100 B, 1 partition | **3 913 k** | 3 558 k | 2 521 k | **2 956 k** | **8 287 k** | 5 647 k | 3 057 k | **3 286 k** |
+| 100 B, 1 000 partitions | 3 304 k | **8 685 k** | 2 618 k | **5 130 k** | 7 589 k | **7 895 k** | **8 693 k** | 4 332 k |
+
+With 8 partitions, 8 consumers wait for the slowest and are slower than
+one; with 1 000 partitions they scale, and on the M2 Max with three brokers
+they are 2× Grada.
+
 ## Where Java is still ahead
 
-* **Producing 1 KB on three brokers**: Java is 9-16 % ahead, from one
-  process and from four.
+* **Producing 1 KB on three brokers**: Java is 9-16 % ahead from one
+  process, and up to 34 % from four.
+* **Consuming 1 000 partitions with 8 consumers**: on the M2 Max with
+  three brokers, java-x8 is 2× Grada.
 * **Consuming one partition on one broker**: Java is 10 % ahead on the
   reference machine and 1.6× on the M2 Max. A single partition is decoded
   by one process, where Grada's parallel decoding does not help.
@@ -241,14 +278,18 @@ step Java does not pay.
 ## How Grada got there
 
 The benchmarks drove most of the producer and consumer design. Against the
-first long run (2026-10-25), one broker, reference machine:
+first long run
+([2026-10-26](https://github.com/netkubes/grada/blob/main/bench/results/2026-10-26-fair-1broker.md),
+Grada 0.1.2), one broker, reference machine. The method changed since (10 M
+records of 100 B, 500 k with 1 000 partitions; each consumer read its own
+topic), so only the large gaps mean something:
 
 | | October | Now |
 |---|---:|---:|
 | produce 100 B, 8 partitions | 868 k | 1 085 k |
 | produce 100 B, 1 partition | 67 k | 1 038 k |
 | produce 100 B, 1 partition: client memory | 855 MB | 215 MB |
-| consume 100 B, 1 000 partitions | 1 195 k | 8 685 k |
+| consume 100 B, 1 000 partitions | 1 133 k | 8 685 k |
 
 * **One sender per broker**: every ready partition of a broker in one
   Produce request, as Java; it gets the next batch of every partition while
@@ -268,17 +309,30 @@ first long run (2026-10-25), one broker, reference machine:
 
 ## Running them
 
-`bench/` has one driver per client, with the same command line and the same
-JSON output, and `bench/run.py`, which pins brokers and clients to CPUs
-(on Linux), runs the scenarios and writes `bench/results/<date>.md`:
+[`bench/`](https://github.com/netkubes/grada/tree/main/bench) has one
+driver per client, with the same command line and the same JSON output, and
+`bench/run.py`, which pins brokers and clients to CPUs (on Linux), runs the
+scenarios and writes `bench/results/<date>.md`:
 
 ```bash
-bench/setup.sh            # once: the clients and their environments
-docker compose -f test/integration/docker-compose.yml up -d --wait
-bench/run.py --runs 3     # or bench/fair.sh for the long runs above
-bench/run.py --clients java-x4 grada-x4 --runs 3   # the parallel comparison
+bench/setup.sh            # once (Debian/Ubuntu): the clients and their environments
+bench/fair.sh             # the reference tables: every client, 1 broker, then 3
+
+# or by hand, one broker:
+KAFKA_VERSION=3.8.1 docker compose -f test/integration/docker-compose.yml up -d --wait
+bench/run.py --runs 3 --clients java java-x4 grada grada-x4
+
+# three brokers (replication factor 3):
+KAFKA_VERSION=3.8.1 docker compose -f test/cluster/docker-compose.yml up -d --wait
+bench/run.py --runs 3 --brokers localhost:29091,localhost:29092,localhost:29093 \
+  --container kafka1 --replication 3 --broker-containers kafka1 kafka2 kafka3 toxiproxy
 ```
 
-`bench/README.md` describes the method in detail, and `bench/RESULTS.md`
-lists every report, with each run's minimum and maximum, latencies, CPU and
-memory.
+On macOS the BEAM clients cannot be pinned: `--client-cpus` sets how many
+schedulers they get (the M2 Max runs used `--client-cpus 4-11`).
+
+[`bench/README.md`](https://github.com/netkubes/grada/blob/main/bench/README.md)
+describes the method in detail, and
+[`bench/RESULTS.md`](https://github.com/netkubes/grada/blob/main/bench/RESULTS.md)
+lists every report with the command that produced it, each run's minimum
+and maximum, latencies, CPU and memory.

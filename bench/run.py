@@ -6,7 +6,7 @@ and RUNS measured runs per (scenario, client), median reported. Writes
 bench/results/<date>.md and .json.
 
   bench/run.py [--brokers localhost:19092] [--container grada-kafka-test]
-               [--clients ...] [--scenarios ...] [--runs 3]
+               [--clients ...] [--scenarios ...] [--runs 5]
 
 Broker CPUs and client CPUs are pinned apart (--broker-cpus / --client-cpus).
 """
@@ -33,8 +33,8 @@ KAFKA_IMAGE = "apache/kafka:3.8.1"
 JAVA_VERSION = KAFKA_IMAGE.split(":")[1]
 
 # name -> settings. Each client produces `messages` to a fresh topic per run
-# (long enough that a JVM's warm-up does not weigh: Java's producer runs 15 s
-# or more). Consumers all read one topic per scenario, `consume` records
+# (Java's producer takes about 12 s with 100 B on the reference machine; each
+# Java run is a new JVM, so its warm-up weighs on the 1 000-partition runs). Consumers all read one topic per scenario, `consume` records
 # written once by Java's producer with the scenario's settings, so every
 # consumer reads the same batches; None: no consume runs (the data of
 # 100B-acks1).
@@ -49,14 +49,13 @@ SCENARIOS = {
                     partitions=8),
     "100B-1partition": dict(size=100, messages=15_000_000, consume=15_000_000, acks="1", compression="none",
                             partitions=1),
-    # 1 000 partitions on one broker produce at about 20-40 k msgs/s; the
-    # consume topic is filled with a longer linger (not measured)
+    # the consume topic of 1 000 partitions is filled with a longer linger
+    # (not measured)
     "100B-1000partitions": dict(size=100, messages=1_000_000, consume=15_000_000, acks="1", compression="none",
                                 partitions=1000, fill_linger_ms=50),
 }
 
-# Message caps for clients that would take minutes per run at --scale (each
-# capped run still lasts well over 10 s)
+# Message caps for clients that would take minutes per run at --scale
 CAPS = {"kafka-python": 200_000, "brod": 2_000_000, "brod-sync": 2_000_000,
         "grada-sync": 3_000_000, "kafka_ex": 3_000_000, "confluent-kafka": 5_000_000}
 
@@ -372,6 +371,8 @@ def environment(a):
         "memory_gb": round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30, 1),
         "kafka_image": KAFKA_IMAGE, "brokers": a.brokers, "replication": a.replication,
         "broker_cpus": a.broker_cpus, "client_cpus": a.client_cpus, "runs": a.runs, "scale": a.scale,
+        "otp": sh("erl -noshell -eval 'io:put_chars(erlang:system_info(otp_release)), halt().'").stdout.strip(),
+        "elixir": sh("elixir --short-version").stdout.strip(),
     }
 
 
@@ -463,7 +464,7 @@ def write(rows, a, stamp, quiet=False):
     lines = [title, "",
              f"{env['cpu']}, {env['cpus']} CPUs, {env['memory_gb']} GB, {env['kernel']}; "
              f"`{KAFKA_IMAGE}`, brokers `{a.brokers}` on CPUs {a.broker_cpus}, replication "
-             f"{a.replication}; clients on CPUs {a.client_cpus}.", "",
+             f"{a.replication}; clients on CPUs {a.client_cpus}; OTP {env['otp']}, Elixir {env['elixir']}.", "",
              f"Median (min–max) of {a.runs} runs after a warm-up. Each client produces to a fresh "
              f"topic per run; every consumer reads the same topic per scenario, written once by "
              f"Java's producer. java and grada produce from one thread or process; grada-x8 from 8 "

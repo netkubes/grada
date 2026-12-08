@@ -3,7 +3,7 @@
 
 defmodule Grada.Groups do
   @moduledoc """
-  Low-level consumer-group protocol helpers (v0 APIs).
+  Low-level consumer-group protocol helpers.
 
   Covers list/describe, join/leave/heartbeat, FindCoordinator, and
   OffsetFetch / OffsetCommit. Offset requests are routed to the **group

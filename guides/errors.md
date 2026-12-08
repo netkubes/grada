@@ -26,8 +26,11 @@ Consumers never return errors to you: they recover by themselves (see
 | `{:kafka_error, atom}` | `Grada.committed/4` | `{:error, {:kafka_error, :group_authorization_failed}}` |
 | `{atom, message}` | `Grada.Admin`, when the broker sends a message | `{:error, {:invalid_config, "Invalid value abc for configuration retention.ms: Not a number of type LONG"}}` |
 | `{{topic, partition}, atom}` | `Grada.Admin`, for the first partition that failed | `{:error, {{"events", 0}, :not_leader_for_partition}}` |
+| `{partition, atom}` | `Grada.Admin.delete_records/3` (one topic) | `{:error, {0, :offset_out_of_range}}` |
+| `{topic, atom}` | `Grada.Admin.list_consumer_group_lag/2` | `{:error, {"events", :not_leader_for_partition}}` |
+| `{broker_id, atom}` | `Grada.Admin.describe_log_dirs/2` | `{:error, {1, :cluster_authorization_failed}}` |
 | `{group, atom}` | `Grada.Admin.describe_consumer_groups/2` | `{:error, {"billing", :group_authorization_failed}}` |
-| `{binding, atom}` | `Grada.Admin.create_acls/2` | `{:error, {%{resource_type: :topic, ...}, :invalid_request}}` |
+| `{binding, {atom, message}}` | `Grada.Admin.create_acls/2` | `{:error, {%{resource_type: :topic, ...}, {:security_disabled, "No Authorizer is configured"}}}` |
 
 Kafka error codes are atoms of their protocol names in snake case
 (`UNKNOWN_TOPIC_OR_PARTITION` is `:unknown_topic_or_partition`), a few with
@@ -64,10 +67,12 @@ A `compression_type` without its dependency, or an unknown one, raises
 `ArgumentError` when the service starts.
 
 Transport errors are the reasons of `:gen_tcp` and `:ssl`: `:closed`,
-`:econnrefused`, `:econnreset`, `:ehostunreach`, ... A TLS handshake
-failure is `:tls_alert` (the `[:grada, :connection, :connect]` event has
-the full alert). They mean the request may succeed on another connection
-or broker, and producers and consumers retry them.
+`:econnrefused`, `:econnreset`, `:ehostunreach`, ... They mean the request
+may succeed on another connection or broker, and producers and consumers
+retry them. A TLS handshake failure is OTP's
+`{:tls_alert, {alert, description}}` (also in the
+`[:grada, :connection, :connect]` event): a configuration problem
+(certificates, host name, protocol), which is not retried.
 
 ## Kafka errors you are likely to see
 

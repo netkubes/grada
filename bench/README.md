@@ -15,10 +15,16 @@ Every driver takes `produce|consume --brokers --topic --messages --size --acks
 Consumers time from their first record, so group joins do not count.
 
 ```bash
-bench/setup.sh                                   # once, on the benchmark host
-docker compose -f test/integration/docker-compose.yml up -d --wait
+bench/setup.sh                                   # once, on the benchmark host (Debian/Ubuntu)
+KAFKA_VERSION=3.8.1 docker compose -f test/integration/docker-compose.yml up -d --wait
 bench/run.py --runs 3                            # bench/results/<date>.md + .json
 ```
+
+Three brokers (`test/cluster/docker-compose.yml`) need `--brokers
+localhost:29091,localhost:29092,localhost:29093 --container kafka1
+--replication 3 --broker-containers kafka1 kafka2 kafka3 toxiproxy`;
+`RESULTS.md` gives the command of every report. On macOS (Docker in a VM)
+clients cannot be pinned, and `--client-cpus` sets the BEAM's schedulers.
 
 `run.py` pins the broker container and the clients to separate CPUs
 (`--broker-cpus`, `--client-cpus`), runs a warm-up plus `--runs` measured runs
@@ -26,8 +32,9 @@ per scenario and client, and reports the median. A new topic waits until every
 partition's leader answers ListOffsets, so no client starts on a topic still
 settling.
 
-- **Producing**: each run writes to a fresh topic, long enough that a JVM's
-  warm-up does not weigh (Java's producer runs 15 s or more). Producers use the
+- **Producing**: each run writes to a fresh topic (Java's producer takes
+  about 12 s with 100 B on the reference machine; each Java run is a new
+  JVM, so its warm-up weighs on the 1 000-partition runs). Producers use the
   same settings everywhere: `linger.ms=5`, `batch.size=16384`, the scenario's
   `acks` and compression (brod: `max_linger_ms` 5 and `max_linger_count`, the
   records that fill a batch; without a count brod never lingers).
@@ -51,4 +58,5 @@ settling.
   `send_sync/4` per partition, not counted (8 records in millions).
 - Clients that would take minutes per run are capped (`CAPS` in `run.py`).
 
-`fair.sh` runs every scenario on one broker, then on 3 brokers with RF=3.
+`fair.sh` runs every scenario on one broker, then on 3 brokers with RF=3,
+with the client set of the reference reports (`CLIENTS` replaces it).

@@ -87,6 +87,7 @@ defmodule Grada.Group.Consumer do
           | {:max_poll_interval_ms, pos_integer}
           | {:auto_offset_reset, :earliest | :latest}
           | {:rebalance_listener, pid}
+          | {:rejoin_delay_ms, pos_integer}
           | {:name, GenServer.name()}
 
   @doc """

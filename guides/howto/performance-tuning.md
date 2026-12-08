@@ -36,8 +36,9 @@ first.
 ### Compression
 
 Compression trades CPU for fewer bytes, and with records of 1 KB or more
-it often wins outright: on one broker Grada produced 1 KB records faster
-with lz4 (274 k/s) than without (243 k/s), and consumed them at 2.7 M/s.
+it often wins outright: on one broker of the reference machine of
+[Benchmarks](../benchmarks.md), Grada produced 1 KB records faster with lz4
+(541 k/s) than without (382 k/s), and consumed them at 1.9 M/s.
 
 | Codec | Use |
 |---|---|
@@ -51,8 +52,8 @@ They need their optional dependency (see [Compression](../compression.md)).
 ### Acks and in-flight requests
 
 `acks: :all` (the default, with idempotence) waits for the in-sync
-replicas: with replication it costs throughput (on 3 brokers, 513 k
-against 726 k records/s with `acks: 1`), and it is what makes an
+replicas: with replication it costs throughput (on 3 brokers, 601 k
+against 905 k records/s with `acks: 1`), and it is what makes an
 acknowledged record survive a broker failure. Keep it unless losing
 records is acceptable.
 
@@ -85,7 +86,7 @@ batch is full (the sticky partitioner), which keeps batches large.
 
 Every partition has its own consumer process, so a topic's partitions are
 decoded and processed in parallel: Grada consumed 8 partitions of 100 B
-records at 7.9 M/s on one broker, and one partition at 2 M/s. More
+records at 10.3 M/s on one broker, and one partition at 3.6 M/s. More
 partitions means more parallelism, across the members of a group as well.
 Within a partition, records are processed in order, one batch at a time.
 
@@ -133,7 +134,7 @@ ELIXIR_ERL_OPTIONS="+sbwt none +sbwtdcpu none +sbwtdio none" mix run --no-halt
 
 On OTP 28 and later, acknowledgements reach a busy partition producer
 ahead of the records queued for it (EEP 76), which keeps a single caller
-producing to one partition fast (848 k records/s on one broker, see
+producing to one partition fast (1 038 k records/s on one broker, see
 [Benchmarks](../benchmarks.md)). Grada uses it automatically.
 
 ## A starting point

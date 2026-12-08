@@ -7,6 +7,11 @@
   request sent meanwhile went at its oldest version: a consumer subscribing
   right after the client started could join without its `group_instance_id`,
   as a dynamic member.
+- `rejoin_delay_ms` in the `Grada.subscribe/3` options type.
+- Docs: a `send/4` that times out waiting for `buffer_memory` dropped its
+  record (two guides said it was queued); TLS handshake errors and the
+  Admin error shapes in Errors; benchmark summaries checked against their
+  reports.
 
 ## 0.2.1
 

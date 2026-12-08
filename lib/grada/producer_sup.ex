@@ -3,7 +3,8 @@
 
 defmodule Grada.ProducerSup do
   @moduledoc """
-  Dynamic supervisor for `Grada.Producer` processes of one service.
+  Dynamic supervisor for the `Grada.Producer` and `Grada.Sender` processes of
+  one service.
   """
   use Supervisor
 

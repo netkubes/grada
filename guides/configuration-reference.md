@@ -84,8 +84,9 @@ assign: [
 
 ## Options of subscribe
 
-Options of `Grada.subscribe/3` (and `Grada.Group.Consumer.start_link/2`),
-per group member:
+Options of `Grada.subscribe/3` (and `Grada.Group.Consumer.start_link/2`,
+which needs `group_id`: only `subscribe/3` takes the service's), per group
+member:
 
 | Option | Type | Default | Java | Description |
 |---|---|---|---|---|

@@ -5,7 +5,7 @@ defmodule Grada.Decode do
   @moduledoc """
   Parses Kafka responses and maps numeric error codes to atoms.
 
-  Entry point: `response/3` (also as `decode/3`). Handles Produce, Fetch
+  Entry point: `response/3`. Handles Produce, Fetch
   (legacy message sets and v2 batches), Metadata, group APIs, offsets, and
   topic admin responses implemented by Grada.
 

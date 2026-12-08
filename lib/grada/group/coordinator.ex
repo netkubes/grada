@@ -5,7 +5,7 @@ defmodule Grada.Group.Coordinator do
   @moduledoc """
   Consumer-group coordinator process (brod-style).
 
-  Owns the JoinGroup / SyncGroup / Heartbeat / LeaveGroup / OffsetCommit
+  Owns the JoinGroup / SyncGroup / Heartbeat / LeaveGroup
   lifecycle for one `(service_id, group_id)` membership. Partition workers
   are **not** started here — that is the job of the `Grada.Group.Member`
   callback module (typically `Grada.Group.Consumer`).

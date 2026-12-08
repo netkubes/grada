@@ -3,7 +3,8 @@
 
 defmodule Grada.ConsumerSup do
   @moduledoc """
-  Dynamic supervisor for `Grada.Consumer` processes of one service.
+  Dynamic supervisor for the `Grada.Consumer` and `Grada.Fetcher` processes of
+  one service.
   """
   use Supervisor
 

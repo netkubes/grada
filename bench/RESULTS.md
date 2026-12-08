@@ -6,33 +6,52 @@ median, minimum and maximum of the runs, latencies, CPU and peak RSS.
 
 ## December 2026 (Grada 0.2.1)
 
+Clients: Java 3.8.1, librdkafka 2.8.0, confluent-kafka 2.16.0 (bundled
+librdkafka 2.16.0), kafka-python 3.0.11, Grada 0.2.1, brod 4.7.1, kafka_ex
+1.2.0. The OTP and Elixir versions were not recorded then; reports now
+carry them.
+
+`ONE` and `THREE` below stand for the broker options of `bench/run.py`:
+
+```bash
+# ONE: test/integration/docker-compose.yml, the defaults
+# THREE: test/cluster/docker-compose.yml and
+THREE="--brokers localhost:29091,localhost:29092,localhost:29093 --container kafka1 \
+  --replication 3 --broker-containers kafka1 kafka2 kafka3 toxiproxy"
+```
+
 Reference machine (a VM with 10 vCPUs of an Intel i5-10500T, 11.6 GB;
-brokers on CPUs 0-3, clients on 4-9), every client, 5 runs
-(`bench/fair.sh`):
+brokers on CPUs 0-3, clients on 4-9), every client, 5 runs, `bench/fair.sh`:
 
 - one broker: [results/2026-12-02-1224.md](results/2026-12-02-1224.md)
 - three brokers, RF=3: [results/2026-12-02-1610.md](results/2026-12-02-1610.md)
 
 Reference machine, 8 processes on one Grada service (`grada-x8`, 4
-connections per broker) against Java, Grada, brod and kafka_ex, 3 runs:
+connections per broker) against Java, Grada, brod and kafka_ex, 3 runs,
+`bench/run.py --runs 3 --clients java grada grada-x8 brod kafka_ex` (`$THREE`
+for three brokers):
 
 - one broker: [results/2026-12-03-0942.md](results/2026-12-03-0942.md)
 - three brokers, RF=3: [results/2026-12-03-1033.md](results/2026-12-03-1033.md)
 
 Apple M2 Max (Kafka in OrbStack's VM, brokers on 4 of its 12 CPUs, Java on
-the other 8; BEAM clients on macOS with `+S 8`), 3 runs:
+the other 8; BEAM clients on macOS with `+S 8`), 3 runs, `--client-cpus 4-11`:
 
 - Java, Grada, brod, kafka_ex and the parallel clients (`java-x4`,
-  `java-x8`, `grada-x8`, `grada-x8c1`): one broker
+  `java-x8`, `grada-x8`, `grada-x8c1`), `bench/run.py --runs 3
+  --client-cpus 4-11 --clients java java-x4 java-x8 grada grada-x8
+  grada-x8c1 brod kafka_ex`: one broker
   [results/2026-12-03-1348.md](results/2026-12-03-1348.md), three brokers
   [results/2026-12-03-1438.md](results/2026-12-03-1438.md)
-- 4 Grada services against 4 Java producers (`grada-x4`, `java-x4`): one
-  broker [results/2026-12-03-1605.md](results/2026-12-03-1605.md), three
-  brokers [results/2026-12-03-1614.md](results/2026-12-03-1614.md)
+- 4 Grada services against 4 Java producers, `bench/run.py --runs 3
+  --client-cpus 4-11 --clients java-x4 grada-x4`: one broker
+  [results/2026-12-03-1605.md](results/2026-12-03-1605.md), three brokers
+  [results/2026-12-03-1614.md](results/2026-12-03-1614.md). java-x4 ran
+  in both sets an hour apart, and its numbers differ by up to 60 %.
 
 Changes in the method since October: every consumer reads the same topic
-per scenario, written once by Java's producer; runs are long enough that the
-JVM's warm-up does not weigh (15 M records of 100 B); new topics wait until
+per scenario, written once by Java's producer; runs of 15 M records of
+100 B (1 M with 1 000 partitions), at `--scale 1`; new topics wait until
 every partition's leader answers ListOffsets; brod lingers
 (`max_linger_count`) and has a subscriber per partition; kafka_ex 1.2 uses
 one client per partition, up to 8.
@@ -41,7 +60,7 @@ one client per partition, up to 8.
 
 A test machine (a VM with 10 vCPUs on an Intel i5-10500T), Kafka 3.8.1
 brokers pinned to CPUs 0-3, clients pinned to CPUs 4-9. Long runs
-(`bench/fair.sh`: `--scale 10`, 10 M × 100 B (5 M to one partition, 500 k
+(`bench/fair.sh` as it was then, `--scale 10`: 10 M × 100 B (5 M to one partition, 500 k
 to 1 000) or 3 M × 1 KB per run, so the JVM is warm), median of 5 runs after a warm-up, min-max in the full tables:
 
 - one broker: [results/2026-10-26-1246.md](results/2026-10-26-1246.md)
@@ -97,7 +116,8 @@ with one connection per partition. Java and rdkafka-perf made 2 919 k and
 1 000 alongside (results/2026-10-27-1254.md). ² kafka_ex cannot
 produce lz4. ³ brod and kafka_ex did not finish with 1 000 partitions.
 ⁷ Since acknowledgements reach a partition producer ahead of the records
-queued for it (priority messages, OTP 28): results/2026-10-28-0801.md,
+queued for it (priority messages, OTP 28):
+[results/2026-10-28-0801.md](results/2026-10-28-0801.md),
 where Java made 889 k. With
 *Full buffer off the GC heap* alone it was 598 k (results/2026-10-26-1958.md).
 
@@ -107,7 +127,7 @@ where Java made 889 k. With
 |---|---:|---:|---:|---:|---:|---:|
 | produce 100 B, 8 partitions, acks=1 | **888 k** | 755 k | 761 k | 726 k | 191 k | 176 k |
 | produce 1 KB, acks=1 | **126 k** | 86 k | 85 k | 90 k | 67 k | 25 k |
-| produce 100 B, acks=all | **564 k** | 355 k | 349 k | 513 k ⁴ | 184 k | 160 k |
+| produce 100 B, acks=all | **564 k** | 355 k | 349 k | 513 k ⁴ | 184 k | — ⁸ |
 | produce 1 KB, lz4 | 109 k | 99 k | 102 k | **123 k** | 74 k | — ² |
 | produce 100 B, 1 partition | 431 k | **584 k** | 555 k | 390 k ⁴ | 114 k | 209 k |
 | produce 100 B, 1 000 partitions | 32 k | 45 k | **48 k** | 19 k ⁴ | — ³ | — ³ |
@@ -139,6 +159,9 @@ that had not caught up left the topic out of its metadata, and Grada
 dropped it; a topic missing from a response is now kept for
 `metadata_max_age_ms`.
 
+⁸ kafka_ex reported 160 k, but nearly every record failed (14.9 M errors
+over the runs, results/2026-10-26-1540.md).
+
 ### CPU per message (µs, whole process, one broker)
 
 | Scenario | Java | librdkafka | rdkafka-perf | Grada | Grada `+sbwt none` |
@@ -154,11 +177,16 @@ wait for work (busy wait, on by default), which `time` counts as CPU:
 
 ### What changed since the first long run
 
-| | 2026-10-25 | now |
+The first long run is
+[results/2026-10-26-fair-1broker.md](results/2026-10-26-fair-1broker.md);
+the end of October is the runs above (one partition:
+[results/2026-10-28-0801.md](results/2026-10-28-0801.md)).
+
+| | First long run | End of October |
 |---|---:|---:|
 | produce 100 B, 8 partitions | 868 k | 1 103 k |
 | produce 100 B, 1 partition | 67 k | 848 k |
-| produce 100 B, 1 partition: client RSS | 855 MB | 178 MB |
+| produce 100 B, 1 partition: client RSS | 855 MB | 238 MB |
 | produce 1 KB, lz4 | 253 k | 274 k |
 
 - **send/4 waits only for room**: with a full `buffer_memory`,

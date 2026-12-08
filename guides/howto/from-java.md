@@ -51,7 +51,7 @@ with its Java name. Defaults that differ from Java's: `metadata_max_age_ms`
 | `producer.partitionsFor(topic)` | `MyClient.partitions_for(topic)` |
 | `producer.flush()` | no equivalent: `send_sync/4`, or callbacks |
 | `producer.close()` | `Grada.Producer.stop_all(MyClient)` (pauses the producers, sends what is queued and stops them) |
-| `BufferExhaustedException`, `max.block.ms` | `send/4` waits for room in `buffer_memory`, up to `delivery_timeout_ms` + 5 s, then returns `{:error, :timeout}` (the record is already queued) |
+| `BufferExhaustedException`, `max.block.ms` | `send/4` waits for room in `buffer_memory`, up to `delivery_timeout_ms` + 5 s, then returns `{:error, :timeout}` (the record was dropped) |
 | Transactions | not supported |
 
 Keys go to the same partitions as with Java's default partitioner

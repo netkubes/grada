@@ -26,7 +26,7 @@ def main():
     ap.add_argument("--broker-cpus", default="0-3")
     ap.add_argument("--client-cpus", default="4-9")
     ap.add_argument("--runs", type=int, default=5)
-    ap.add_argument("--scale", type=int, default=10)
+    ap.add_argument("--scale", type=int, default=1)
     ap.add_argument("--stamp", required=True, help="report name, as run.py's (date-time)")
     a = ap.parse_args()
 

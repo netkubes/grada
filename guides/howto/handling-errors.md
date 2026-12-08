@@ -59,7 +59,7 @@ These come back without retries, and mean the record was never queued:
 
 When `buffer_memory` is full, `send/4` waits for room up to
 `delivery_timeout_ms` + 5 s and then returns `{:error, :timeout}`; that
-record is already queued and may still be sent.
+record was dropped (it never left the open batch): send it again.
 
 ## Consuming
 

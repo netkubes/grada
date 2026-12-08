@@ -29,7 +29,7 @@ encode = fn recs, codec ->
   batch =
     Grada.Encode.record_batch(encoded, length(recs), 0, length(recs), codec, nil, {-1, -1}, -1)
 
-  IO.iodata_to_binary(Grada.Encode.produce(-1, 1000, "bench", 0, batch))
+  IO.iodata_to_binary(Grada.Encode.produce_request(8, -1, 1000, [{"bench", [{0, IO.iodata_to_binary(batch)}]}]))
 end
 
 fetch_response = fn batches ->

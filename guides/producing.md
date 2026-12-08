@@ -123,7 +123,7 @@ produce without it.
 
 When the client holds more than `buffer_memory` bytes, `send/4` waits until
 acknowledgements make room (Java blocks `send()` for up to `max.block.ms`;
-Grada waits up to `delivery_timeout_ms`). If the wait runs out and the
+Grada waits up to `delivery_timeout_ms` + 5 s). If the wait runs out and the
 record is still in the open batch, it is dropped and `send/4` returns
 `{:error, :timeout}`. If the batch has already been closed, `send/4`
 returns `:ok`.

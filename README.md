@@ -7,8 +7,9 @@
 
 A Kafka client in pure Elixir, with the Java client's names, defaults and
 behaviour, and its speed: about Java's producing from one process, ahead
-of it with compression and from several processes, and 1.6× to 10× faster
-consuming several partitions ([Benchmarks](guides/benchmarks.md)). It speaks the Kafka protocol itself,
+of it with compression and mostly ahead from several processes, and 1.6×
+to 10× faster than one Java consumer reading several partitions
+([Benchmarks](guides/benchmarks.md)). It speaks the Kafka protocol itself,
 with no other Kafka library and no native code required.
 
 ## Features

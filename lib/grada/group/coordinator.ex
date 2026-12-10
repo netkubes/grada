@@ -676,8 +676,22 @@ defmodule Grada.Group.Coordinator do
   defp maybe_reset_member_id(state, {:error, r}), do: maybe_reset_member_id(state, r)
   defp maybe_reset_member_id(state, _), do: state
 
-  # Partition counts in the cached metadata, of the topics that have them
+  # Partition counts in the cached metadata, refreshing once when any subscribed
+  # topic is absent from the service cache (e.g. a shared client whose metadata
+  # predated topic creation).
   defp partition_counts(service_id, topics) do
+    cached = cached_partition_counts(service_id, topics)
+
+    if map_size(cached) < length(Enum.uniq(topics)) and
+         Grada.ServiceSup.get_pid(service_id) != nil do
+      _ = Grada.update_metadata(service_id)
+      cached_partition_counts(service_id, topics)
+    else
+      cached
+    end
+  end
+
+  defp cached_partition_counts(service_id, topics) do
     for topic <- topics,
         {:ok, n} <- [Grada.get_partitions(service_id, topic)],
         into: %{},

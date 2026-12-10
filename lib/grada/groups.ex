@@ -439,4 +439,169 @@ defmodule Grada.Groups do
       end
     end)
   end
+
+  @doc """
+  Fetches committed offsets for multiple `{topic, partition}` pairs in one request
+  to the group coordinator.
+
+  Returns `{:ok, %{{topic, partition} => {:ok, offset} | :no_offset | {:error, reason}}}`
+  or `{:error, reason}` if the coordinator request itself failed.
+  """
+  @spec offset_fetch_many(Grada.service_id(), group(), [{String.t(), non_neg_integer()}]) ::
+          {:ok,
+           %{
+             {String.t(), non_neg_integer()} => {:ok, integer()} | :no_offset | {:error, term()}
+           }}
+          | {:error, term()}
+  def offset_fetch_many(_service_id, _group, []), do: {:ok, %{}}
+
+  def offset_fetch_many(service_id, group, topic_partitions) when is_list(topic_partitions) do
+    topics_req =
+      topic_partitions
+      |> Enum.uniq()
+      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+      |> Enum.map(fn {topic, parts} ->
+        req_offset_fetch_topic(name: topic, partitions: parts)
+      end)
+
+    req = req_offset_fetch(group: group, topics: topics_req)
+
+    with_coordinator(service_id, group, fn conn ->
+      case Grada.Connection.send_request(conn, req) do
+        {:ok, %{error: error}} when not is_nil(error) ->
+          if error in [:not_coordinator_for_group, :group_coordinator_not_available],
+            do: {:error, error},
+            else: {:error, {:kafka_error, error}}
+
+        {:ok, %{topics: resp_topics}} when is_list(resp_topics) ->
+          parse_offset_fetch_many(resp_topics)
+
+        {:ok, other} ->
+          {:error, other}
+
+        {:error, error} ->
+          {:error, error}
+      end
+    end)
+  end
+
+  defp parse_offset_fetch_many(resp_topics) do
+    entries =
+      for %{name: topic, partitions: parts} <- resp_topics,
+          %{id: partition} = part <- parts do
+        {{topic, partition}, parse_offset_fetch_partition(part)}
+      end
+
+    case Enum.find_value(entries, fn
+           {_tp, {:error, err}}
+           when err in [:not_coordinator_for_group, :group_coordinator_not_available] ->
+             err
+
+           _ ->
+             nil
+         end) do
+      nil ->
+        results =
+          Map.new(entries, fn
+            {tp, {:ok, _meta, offset}} -> {tp, {:ok, offset}}
+            {tp, {:ok, :no_offset}} -> {tp, :no_offset}
+            {tp, {:error, reason}} -> {tp, {:error, reason}}
+          end)
+
+        {:ok, results}
+
+      stale_err ->
+        {:error, stale_err}
+    end
+  end
+
+  @doc """
+  Commits offsets for multiple `{topic, partition}` pairs in one request to the
+  group coordinator.
+
+  `offsets` may be a map `%{{topic, partition} => next_offset}` or an enumerable
+  of `{{topic, partition}, next_offset}`. Returns
+  `{:ok, %{{topic, partition} => :ok | {:error, reason}}}` or `{:error, reason}`.
+  """
+  @spec offset_commit_many(
+          Grada.service_id(),
+          group(),
+          Enumerable.t(),
+          keyword()
+        ) ::
+          {:ok, %{{String.t(), non_neg_integer()} => :ok | {:error, term()}}}
+          | {:error, term()}
+  def offset_commit_many(service_id, group, offsets, opts \\ []) do
+    entries = Enum.to_list(offsets)
+
+    if entries == [] do
+      {:ok, %{}}
+    else
+      meta = Keyword.get(opts, :metadata, "")
+
+      topics_req =
+        entries
+        |> Enum.group_by(fn {{topic, _p}, _off} -> topic end, fn {{_t, p}, off} -> {p, off} end)
+        |> Enum.map(fn {topic, part_offsets} ->
+          parts =
+            for {p, off} <- part_offsets do
+              req_offset_commit_partition(partition: p, offset: off, metadata: meta)
+            end
+
+          req_offset_commit_topic(name: topic, partitions: parts)
+        end)
+
+      req =
+        req_offset_commit(
+          group: group,
+          generation: Keyword.get(opts, :generation, -1),
+          member: Keyword.get(opts, :member, ""),
+          group_instance_id: Keyword.get(opts, :group_instance_id),
+          topics: topics_req
+        )
+
+      with_coordinator(service_id, group, fn conn ->
+        case Grada.Connection.send_request(conn, req) do
+          {:ok, resp_topics} when is_list(resp_topics) ->
+            parse_offset_commit_many(resp_topics)
+
+          {:error, error} ->
+            {:error, error}
+
+          other ->
+            {:error, other}
+        end
+      end)
+    end
+  end
+
+  defp parse_offset_commit_many(resp_topics) do
+    entries =
+      for %{name: topic, partitions: parts} <- resp_topics,
+          %{id: partition} = part <- parts do
+        err = Map.get(part, :error)
+        {{topic, partition}, err}
+      end
+
+    case Enum.find_value(entries, fn
+           {_tp, err}
+           when err in [:not_coordinator_for_group, :group_coordinator_not_available] ->
+             err
+
+           _ ->
+             nil
+         end) do
+      nil ->
+        results =
+          Map.new(entries, fn
+            {tp, nil} -> {tp, :ok}
+            {tp, err} -> {tp, {:error, {:kafka_error, err}}}
+          end)
+
+        {:ok, results}
+
+      stale_err ->
+        {:error, stale_err}
+    end
+  end
 end

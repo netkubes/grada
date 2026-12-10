@@ -19,6 +19,10 @@ defmodule Grada.Status do
         {:error, _} -> %{}
       end
 
+    group_pids =
+      (Grada.Group.Consumer.get_all(service_id) ++ Grada.Group.Member.get_all(service_id))
+      |> Enum.uniq()
+
     %{
       service: service_id,
       bootstrap_servers: config.bootstrap_servers,
@@ -29,7 +33,7 @@ defmodule Grada.Status do
       brokers: brokers(service_id, brokers),
       producers: producers(service_id, config),
       consumers: consumers(service_id, config),
-      groups: calls(Grada.Group.Consumer.get_all(service_id), & &1, &%{pid: &1})
+      groups: calls(group_pids, & &1, &%{pid: &1})
     }
   end
 

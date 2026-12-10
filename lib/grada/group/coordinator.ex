@@ -120,6 +120,12 @@ defmodule Grada.Group.Coordinator do
   @spec rejoin(GenServer.server(), term) :: :ok
   def rejoin(coordinator, reason), do: GenServer.cast(coordinator, {:rejoin, reason})
 
+  @doc "Updates the subscribed topic list and triggers a rejoin when the set changed."
+  @spec update_topics(GenServer.server(), [String.t()]) :: :ok
+  def update_topics(coordinator, topics) when is_list(topics) do
+    GenServer.cast(coordinator, {:update_topics, Enum.map(topics, &to_string/1)})
+  end
+
   ## ===================================================================
   ## gen_server
   ## ===================================================================
@@ -178,6 +184,24 @@ defmodule Grada.Group.Coordinator do
   def handle_cast({:rejoin, reason}, state) do
     send(self(), {:stabilize, 0, reason})
     {:noreply, state}
+  end
+
+  def handle_cast({:update_topics, topics}, state) do
+    topics = Enum.uniq(topics)
+
+    cond do
+      topics == [] ->
+        Logger.warning("Grada group #{inspect(state.group_id)} ignored empty update_topics/2")
+
+        {:noreply, state}
+
+      MapSet.new(topics) == MapSet.new(state.topics) ->
+        {:noreply, state}
+
+      true ->
+        send(self(), {:stabilize, 0, :topics_updated})
+        {:noreply, %{state | topics: topics}}
+    end
   end
 
   @impl true

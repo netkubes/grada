@@ -69,6 +69,7 @@ defmodule Grada.Fetcher do
     # the client's delivered bytes not processed yet (Grada.Config.consumers/1),
     # and this fetcher's part of them
     :shared,
+    scope: :default,
     buffered: 0,
     # connection pid and monitor, and the Fetch version it negotiated
     conn: nil,
@@ -97,11 +98,11 @@ defmodule Grada.Fetcher do
   ## ===================================================================
 
   @doc false
-  # The fetcher of `broker_id`, started if needed
-  def get(service_id, broker_id) do
-    case Grada.Util.reg_whereis(id(service_id, broker_id)) do
+  # The fetcher of `broker_id` (optionally isolated under `scope`), started if needed
+  def get(service_id, broker_id, scope \\ :default) do
+    case Grada.Util.reg_whereis(id(service_id, broker_id, scope)) do
       pid when is_pid(pid) -> {:ok, pid}
-      nil -> start(service_id, broker_id)
+      nil -> start(service_id, broker_id, scope)
     end
   end
 
@@ -119,10 +120,12 @@ defmodule Grada.Fetcher do
   def cancel(pid, ref, topic, partition),
     do: GenServer.cast(pid, {:cancel, ref, {topic, partition}})
 
-  defp start(service_id, broker_id) do
+  defp start(service_id, broker_id, scope) do
+    child_id = if scope == :default, do: {:fetcher, broker_id}, else: {:fetcher, broker_id, scope}
+
     spec = %{
-      id: {:fetcher, broker_id},
-      start: {__MODULE__, :start_link, [service_id, broker_id]},
+      id: child_id,
+      start: {__MODULE__, :start_link, [service_id, broker_id, scope]},
       restart: :temporary,
       shutdown: 5000,
       type: :worker,
@@ -137,19 +140,22 @@ defmodule Grada.Fetcher do
   end
 
   @doc false
-  def start_link(service_id, broker_id) do
-    name = {:via, Registry, {Grada.ProcReg, id(service_id, broker_id)}}
-    GenServer.start_link(__MODULE__, {service_id, broker_id}, name: name)
+  def start_link(service_id, broker_id, scope \\ :default) do
+    name = {:via, Registry, {Grada.ProcReg, id(service_id, broker_id, scope)}}
+    GenServer.start_link(__MODULE__, {service_id, broker_id, scope}, name: name)
   end
 
-  defp id(service_id, broker_id), do: {__MODULE__, service_id, broker_id}
+  defp id(service_id, broker_id, :default), do: {__MODULE__, service_id, broker_id}
+  defp id(service_id, broker_id, scope), do: {__MODULE__, service_id, broker_id, scope}
 
   ## ===================================================================
   ## gen_server
   ## ===================================================================
 
   @impl true
-  def init({service_id, broker_id}) do
+  def init({service_id, broker_id}), do: init({service_id, broker_id, :default})
+
+  def init({service_id, broker_id, scope}) do
     # the supervisor's exit reaches terminate/2, which gives back what this
     # fetcher holds
     Process.flag(:trap_exit, true)
@@ -158,6 +164,7 @@ defmodule Grada.Fetcher do
     state = %Fetcher{
       service_id: service_id,
       broker_id: broker_id,
+      scope: scope,
       max_wait: config.fetch_max_wait_ms,
       max_bytes: config.fetch_max_bytes,
       partition_max_bytes: config.max_partition_fetch_bytes,
@@ -499,8 +506,10 @@ defmodule Grada.Fetcher do
 
   defp group(tps), do: Enum.group_by(tps, &elem(&1, 0), &elem(&1, 1))
 
-  defp connect(%Fetcher{conn: nil} = state) do
-    case Grada.Connection.connect(state.service_id, state.broker_id, :fetcher) do
+  defp connect(%Fetcher{conn: nil, scope: scope} = state) do
+    group = if scope == :default, do: :fetcher, else: {:fetcher, scope}
+
+    case Grada.Connection.connect(state.service_id, state.broker_id, group) do
       {:ok, pid} ->
         vsn = Grada.Encode.api_vsn(state.service_id, @fetch)
         {:ok, %{state | conn: {pid, Process.monitor(pid)}, vsn: vsn}}

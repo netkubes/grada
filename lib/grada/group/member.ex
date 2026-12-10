@@ -40,4 +40,24 @@ defmodule Grada.Group.Member do
   previously assigned partitions (and may finish in-flight work first).
   """
   @callback assignments_revoked(member_pid :: pid()) :: :ok
+
+  @doc """
+  Registers the calling external `Grada.Group.Member` process for `service_id`
+  and `group_id` so it is included in `Grada.status/1`.
+  """
+  @spec register(Grada.service_id(), String.t()) :: :ok
+  def register(service_id, group_id) when is_atom(service_id) do
+    unless self() in get_all(service_id) do
+      _ = Grada.Util.cache_store({__MODULE__, service_id}, to_string(group_id))
+    end
+
+    :ok
+  end
+
+  @doc false
+  @spec get_all(Grada.service_id()) :: [pid()]
+  def get_all(service_id) do
+    for({pid, _group_id} <- Grada.Util.cache_values({__MODULE__, service_id}), do: pid)
+    |> Enum.uniq()
+  end
 end

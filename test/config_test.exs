@@ -39,4 +39,12 @@ defmodule Grada.ConfigTest do
     Grada.Config.put_config(OtpAppClient, socket_opts: opts)
     assert Grada.Config.get_config(OtpAppClient).socket_opts == opts
   end
+
+  test "put_config and get_config work with synthetic service ids without use Grada" do
+    id = :"Elixir.Grada.ConfigTest.Synthetic#{System.unique_integer([:positive])}"
+    Grada.Config.put_config(id, client_id: "managed-broadway", linger_ms: 12)
+    cfg = Grada.Config.get_config(id)
+    assert cfg.client_id == "managed-broadway"
+    assert cfg.linger_ms == 12
+  end
 end

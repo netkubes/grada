@@ -34,9 +34,13 @@ defmodule Grada.Config do
     app_config = Application.get_all_env(:grada) |> source_to_map()
 
     otp_config =
-      case apply(service_id, :__grada__, [:use_opts])[:otp_app] do
-        nil -> %{}
-        otp_app -> Application.get_env(otp_app, service_id, []) |> source_to_map()
+      case (Code.ensure_loaded?(service_id) and function_exported?(service_id, :__grada__, 1)) &&
+             service_id.__grada__(:use_opts)[:otp_app] do
+        otp_app when is_atom(otp_app) and not is_nil(otp_app) ->
+          Application.get_env(otp_app, service_id, []) |> source_to_map()
+
+        _ ->
+          %{}
       end
 
     srv_config = source_to_map(config)
@@ -53,7 +57,7 @@ defmodule Grada.Config do
 
     :ok = validate_compression(config)
 
-    config_key = apply(service_id, :__grada__, [:config_key])
+    config_key = resolve_config_key(service_id)
     :persistent_term.put(config_key, config)
     _ = producers(service_id)
     _ = consumers(service_id)
@@ -130,8 +134,24 @@ defmodule Grada.Config do
   @doc "Retrieves current config for a service"
   @spec get_config(Grada.service_id()) :: map | nil
   def get_config(service_id) do
-    config_key = apply(service_id, :__grada__, [:config_key])
-    :persistent_term.get(config_key, nil)
+    :persistent_term.get(config_key(service_id), nil)
+  end
+
+  defp resolve_config_key(service_id) do
+    if is_atom(service_id) and Code.ensure_loaded?(service_id) and
+         function_exported?(service_id, :__grada__, 1) do
+      service_id.__grada__(:config_key)
+    else
+      {__MODULE__, service_id, :config}
+    end
+  end
+
+  defp config_key(service_id) do
+    if is_atom(service_id) and :erlang.function_exported(service_id, :__grada__, 1) do
+      service_id.__grada__(:config_key)
+    else
+      {__MODULE__, service_id, :config}
+    end
   end
 
   @doc """
